@@ -79,7 +79,7 @@ jobs:
 
       - name: Open or update automated issue on failure (or close when healthy)
         if: always() && github.event_name != 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           SMOKE_EXIT: ${{ steps.smoke.outputs.exit_code }}
         with:
