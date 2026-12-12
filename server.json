@@ -3,7 +3,7 @@
   "name": "io.github.thrugz/dk-mcp",
   "title": "DK-MCP",
   "description": "Danish everyday MCP: 19 public zero-auth modules (DBA, Boligsiden, Elpriser, CVR, DMI) + local mode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "websiteUrl": "https://dkmcp.dk",
   "icons": [
     {

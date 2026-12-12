@@ -1,7 +1,7 @@
 {
   "name": "dk-mcp",
   "mcpName": "io.github.thrugz/dk-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One MCP server for everyday life in Denmark (23 modules): 19 public zero-auth tools at https://dkmcp.dk/mcp (DBA, GulogGratis, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Svømmehaller, Elpriser, CVR, Adressevælger, DMI, DR, Folketinget, DST, REMA 1000) + 100% local personal accounts (Bank PSD2, Aula, Holdsport, Nemlig).",
   "main": "dist/index.js",
   "bin": {

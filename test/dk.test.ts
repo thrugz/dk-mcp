@@ -5,11 +5,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { parseEnabledServices, isWriteEnabled } from '../src/core/config.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ALL_SERVICES, parseEnabledServices, isWriteEnabled } from '../src/core/config.js';
 import { safeJsonForScript, sha256CspHash } from '../src/core/http-guard.js';
 import { prefersMarkdown } from '../src/discovery.js';
 import { createPublicHttpApp, extractClientIp, RateLimiter } from '../src/http-server.js';
 import { listPublicPromptNames, listPublicToolNames, PUBLIC_PROBES, StatusMonitor } from '../src/health-check.js';
+import { createServer } from '../src/server.js';
 import { compareSemver } from '../src/update.js';
 import { utm32nToWgs84 } from '../src/modules/adresser/client.js';
 import { summarizeSpending } from '../src/modules/bank/analytics.js';
@@ -26,11 +30,17 @@ import { renderCompany } from '../src/modules/cvr/client.js';
 import { Http as DbaHttp } from '../src/modules/dba/http.js';
 import { DstClient } from '../src/modules/dst/client.js';
 import { aggregateHourly, ElpriserClient, findCheapestWindow } from '../src/modules/elpriser/client.js';
-import { GulogGratisClient } from '../src/modules/guloggratis/client.js';
+import { FolketingetClient } from '../src/modules/folketinget/client.js';
+import { GulogGratisClient, parseGgListingHtml, parseGgSearchHtml } from '../src/modules/guloggratis/client.js';
+import { registerHavTools } from '../src/modules/hav/tools.js';
 import { matchByNameOrId, normalizeText } from '../src/modules/holdsport/client.js';
+import { isoWeekNumber, KalenderClient, registerKalenderTools } from '../src/modules/kalender/tools.js';
 import { buildRetsinfoQuery, LoveClient, parseParagraffer } from '../src/modules/love/client.js';
+import { registerLuftTools } from '../src/modules/luft/tools.js';
 import { NemligClient } from '../src/modules/nemlig/client.js';
 import { decodeNuxtData, parseSvoemKbhHours } from '../src/modules/svoemmehal/client.js';
+import { registerValutaTools, ValutaClient } from '../src/modules/valuta/tools.js';
+import { VejrClient } from '../src/modules/vejr/client.js';
 import { buildServerEntry, mergeDesktopConfig } from '../src/setup.js';
 import { DenmarkPulseService, PUBLIC_TOOL_TO_MODULE, PublicStatsStore } from '../src/stats.js';
 import { createLocalSetupApp } from '../src/ui/local-setup.js';
@@ -217,6 +227,7 @@ test('local setup UI serves Skarnlabs dashboard and status JSON on loopback', as
     assert.equal(html.headers.get('vary'), 'Accept-Language');
     const enText = await html.text();
     assert.match(enText, /Skarnlabs · DK-MCP Local Setup/);
+    assert.match(enText, /all 23 DK-MCP modules/);
     assert.match(enText, /03 \/ Connect Your AI Client/);
     assert.match(enText, /Copy MCP JSON/);
     assert.match(enText, /#EAFF00/);
@@ -230,19 +241,31 @@ test('local setup UI serves Skarnlabs dashboard and status JSON on loopback', as
     assert.equal(daHtml.status, 200);
     const localDaText = await daHtml.text();
     assert.match(localDaText, /Styr dine danske AI-værktøjer\./);
+    assert.match(localDaText, /alle 23 DK-MCP-moduler/);
     assert.match(localDaText, /03 \/ Forbind din AI-klient/);
     assert.match(localDaText, /Kopiér MCP JSON/);
 
-    const st = await fetch(`http://127.0.0.1:${port}/api/status`);
+    const st = await fetch(`http://127.0.0.1:${port}/api/status?lang=en`);
     assert.equal(st.status, 200);
-    const data = (await st.json()) as { services: { name: string }[] };
-    assert.equal(data.services.length, 9);
+    const data = (await st.json()) as { services: { name: string; detail: string }[] };
+    assert.equal(data.services.length, ALL_SERVICES.length);
+    assert.deepEqual(
+      data.services.map((s) => s.name),
+      [...ALL_SERVICES],
+    );
+    assert.match(data.services.find((s) => s.name === 'svoemmehal')!.detail, /Public · 104\+ swimming pools/);
+
+    const stDa = await fetch(`http://127.0.0.1:${port}/api/status?lang=da`);
+    assert.equal(stDa.status, 200);
+    const dataDa = (await stDa.json()) as { services: { name: string; detail: string }[] };
+    assert.equal(dataDa.services.length, ALL_SERVICES.length);
+    assert.match(dataDa.services.find((s) => s.name === 'svoemmehal')!.detail, /Offentlig · 104\+ svømmehaller/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
-test('public HTTP server exposes all 34 zero-PII Danish tools and blocks personal tools', async () => {
+test('public HTTP server exposes all 37 zero-PII Danish tools and blocks personal tools', async () => {
   const rl = new RateLimiter(1, 1000);
   assert.equal(rl.allow('1.1.1.1', 100), true);
   assert.equal(rl.allow('1.1.1.1', 200), false);
@@ -1293,3 +1316,274 @@ test('upstream clients block SSRF host confusion, path traversal, cross-host red
   await assert.rejects(() => dba.getText('https://user:pass@www.dba.dk/recommerce/forsale/item/1'), /Refusing to fetch a non-DBA address/);
   await assert.rejects(() => dba.getText('https://www.dba.dk/recommerce/forsale/item/1'), /Refusing to fetch a non-DBA address/);
 });
+
+async function callSingleTool(
+  register: (server: McpServer) => void,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<string> {
+  const server = new McpServer({ name: 'test-dk', version: '0.0.0' });
+  register(server);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: 'test-client', version: '0.0.0' });
+  await client.connect(clientTransport);
+  try {
+    const res = await client.callTool({ name, arguments: args });
+    const content = (res.content ?? []) as { type: string; text?: string }[];
+    return content.map((c) => c.text ?? '').join('\n');
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+
+test('FolketingetClient searches bills and politicians with OData quote escaping', async () => {
+  const urls: string[] = [];
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('/Sag?')) {
+      return new Response(
+        JSON.stringify({ value: [{ id: 1, nummer: 'L 42', titel: 'Forslag til klimalov', opdateringsdato: '2026-10-01' }] }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/Akt%C3%B8r?')) {
+      return new Response(JSON.stringify({ value: [{ id: 7, navn: 'Mette Frederiksen' }] }), { status: 200 });
+    }
+    return new Response('err', { status: 500 });
+  }) as unknown as typeof fetch;
+
+  const ft = new FolketingetClient(mockFetch);
+  const cases = await ft.searchCases("borger's klima", 5);
+  assert.equal(cases.length, 1);
+  assert.equal(cases[0]?.nummer, 'L 42');
+  assert.match(urls[0]!, /borger''s%20klima/);
+
+  const actors = await ft.searchPoliticians('Mette', 3);
+  assert.equal(actors.length, 1);
+  assert.equal(actors[0]?.navn, 'Mette Frederiksen');
+});
+
+test('GulogGratisClient parses JSON-LD listings, filters price, caches, and blocks non-GG hosts', async () => {
+  const searchHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+    '@type': 'ItemList',
+    itemListElement: [
+      {
+        item: {
+          name: ' Christiania ladcykel ',
+          url: 'https://www.guloggratis.dk/annonce/123',
+          itemCondition: 'https://schema.org/UsedCondition',
+          offers: { price: '8500', priceCurrency: 'DKK' },
+        },
+      },
+      {
+        item: {
+          name: 'Billig cykel',
+          url: 'https://www.guloggratis.dk/annonce/456',
+          itemCondition: 'https://schema.org/NewCondition',
+          offers: { price: 1200, priceCurrency: 'DKK' },
+        },
+      },
+    ],
+  })}</script></head></html>`;
+
+  const detailHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+    '@type': 'Product',
+    name: 'Christiania ladcykel',
+    url: 'https://www.guloggratis.dk/annonce/123',
+    description: 'Velholdt med elmotor',
+    itemCondition: 'https://schema.org/UsedCondition',
+    offers: {
+      price: 8500,
+      priceCurrency: 'DKK',
+      availableAtOrFrom: { address: { postalCode: '2100', addressLocality: 'København Ø' } },
+    },
+  })}</script></head></html>`;
+
+  const parsed = parseGgSearchHtml(searchHtml);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0]?.condition, 'Brugt');
+  assert.equal(parsed[1]?.condition, 'Ny');
+
+  const detail = parseGgListingHtml(detailHtml, 'https://www.guloggratis.dk/annonce/123');
+  assert.equal(detail.location, '2100 København Ø');
+  assert.equal(detail.description, 'Velholdt med elmotor');
+
+  let fetchCalls = 0;
+  const mockFetch = (async (input: string | URL) => {
+    fetchCalls++;
+    const u = String(input);
+    if (u.includes('/kategori/q-')) return new Response(searchHtml, { status: 200 });
+    return new Response(detailHtml, { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const gg = new GulogGratisClient(mockFetch);
+  const filtered = await gg.search('ladcykel', { minPrice: 2000, maxPrice: 10000 });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0]?.price, 8500);
+  await gg.search('ladcykel'); // served from cache
+  assert.equal(fetchCalls, 1);
+
+  await assert.rejects(() => gg.getListing('https://evil.example.com/annonce/1'), /Refusing to fetch non-GulogGratis host/);
+});
+
+test('KalenderClient and dk_holidays compute ISO weeks and cache Danish holidays', async () => {
+  assert.deepEqual(isoWeekNumber(new Date(Date.UTC(2026, 0, 1))), { year: 2026, week: 1 });
+  assert.deepEqual(isoWeekNumber(new Date(Date.UTC(2026, 11, 24))), { year: 2026, week: 52 });
+
+  let calls = 0;
+  const mockFetch = (async () => {
+    calls++;
+    return new Response(
+      JSON.stringify([
+        { date: '2026-01-01', localName: 'Nytårsdag', name: "New Year's Day" },
+        { date: '2026-12-25', localName: 'Juledag', name: 'Christmas Day' },
+      ]),
+      { status: 200 },
+    );
+  }) as unknown as typeof fetch;
+
+  const client = new KalenderClient(mockFetch);
+  const text = await callSingleTool((s) => registerKalenderTools(s, client), 'dk_holidays', { year: 2026 });
+  assert.match(text, /Danish public holidays 2026/);
+  assert.match(text, /Juledag/);
+  await client.holidays(2026);
+  assert.equal(calls, 1, 'holidays should be cached per year');
+});
+
+test('ValutaClient and dk_currency_convert convert currencies and cache ECB rates', async () => {
+  let calls = 0;
+  const mockFetch = (async () => {
+    calls++;
+    return new Response(JSON.stringify({ date: '2026-12-11', base: 'EUR', rates: { DKK: 7.458 } }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const client = new ValutaClient(mockFetch);
+  const converted = await callSingleTool((s) => registerValutaTools(s, client), 'dk_currency_convert', {
+    amount: 100,
+    from: 'eur',
+    to: 'dkk',
+  });
+  assert.match(converted, /745,80 DKK/);
+  assert.match(converted, /1 EUR = 7\.4580 DKK/);
+
+  const same = await callSingleTool((s) => registerValutaTools(s, client), 'dk_currency_convert', {
+    amount: 50,
+    from: 'DKK',
+    to: 'DKK',
+  });
+  assert.equal(same, '50 DKK = 50 DKK');
+
+  await client.rates('EUR', ['DKK']);
+  assert.equal(calls, 1, 'rates should be cached for 30 minutes');
+});
+
+test('hav module reports sea temperature for known Danish spots and handles inland fallback', async () => {
+  const mockVejr = {
+    resolvePlace: async () => ({ name: 'Silkeborg', lat: 56.17, lon: 9.55 }),
+  } as unknown as VejrClient;
+
+  const coastalFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        current: { time: '2026-12-12T09:00', sea_surface_temperature: 5.4, wave_height: 0.3, wave_period: 3.1 },
+      }),
+      { status: 200 },
+    )) as unknown as typeof fetch;
+
+  const coastal = await callSingleTool((s) => registerHavTools(s, mockVejr, coastalFetch), 'dk_sea_temp', {
+    spot: 'Amager Strand',
+  });
+  assert.match(coastal, /Amager Strandpark/);
+  assert.match(coastal, /5\.4°C/);
+  assert.match(coastal, /0\.3 m/);
+
+  const inlandFetch = (async () =>
+    new Response(JSON.stringify({ current: { sea_surface_temperature: null, wave_height: null } }), {
+      status: 200,
+    })) as unknown as typeof fetch;
+  const inland = await callSingleTool((s) => registerHavTools(s, mockVejr, inlandFetch), 'dk_sea_temp', {
+    spot: 'Silkeborg',
+  });
+  assert.match(inland, /No marine data right at Silkeborg/);
+});
+
+test('luft module reports pollen, EAQI rating, and Danish daylight duration', async () => {
+  const mockVejr = {
+    resolvePlace: async () => ({ name: 'Aarhus', lat: 56.16, lon: 10.2 }),
+  } as unknown as VejrClient;
+
+  const mockFetch = (async (input: string | URL) => {
+    const u = String(input);
+    if (u.includes('air-quality')) {
+      return new Response(
+        JSON.stringify({
+          current: {
+            time: '2026-12-12T09:00',
+            european_aqi: 18,
+            pm2_5: 4.2,
+            birch_pollen: 0,
+            grass_pollen: 2,
+            alder_pollen: 0,
+            mugwort_pollen: 0,
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        daily: {
+          time: ['2026-12-12'],
+          sunrise: ['2026-12-12T08:36'],
+          sunset: ['2026-12-12T15:43'],
+          daylight_duration: [25620],
+          uv_index_max: [0.4],
+        },
+      }),
+      { status: 200 },
+    );
+  }) as unknown as typeof fetch;
+
+  const text = await callSingleTool((s) => registerLuftTools(s, mockVejr, mockFetch), 'dk_pollen_aqi', {
+    place: 'Aarhus',
+  });
+  assert.match(text, /Aarhus/);
+  assert.match(text, /18 \(God\)/);
+  assert.match(text, /Græs 2/);
+  assert.match(text, /Solopgang 08:36 · Solnedgang 15:43 \(7t 7m\)/);
+});
+
+test('aula module registers read-only tools by default and gates write tools behind AULA_ENABLE_WRITE', async () => {
+  async function listToolNames(env: NodeJS.ProcessEnv): Promise<string[]> {
+    const server = createServer({ services: new Set(['aula']), env });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test-client', version: '0.0.0' });
+    await client.connect(clientTransport);
+    try {
+      const { tools } = await client.listTools();
+      return tools.map((t) => t.name);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  const readOnlyTools = await listToolNames({});
+  assert.ok(readOnlyTools.includes('aula_today'), 'expected aula_today in read-only mode');
+  assert.ok(readOnlyTools.includes('aula_invitations'), 'expected aula_invitations in read-only mode');
+  assert.ok(!readOnlyTools.includes('aula_report_sick'), 'write tool must not register when write is off');
+  assert.ok(!readOnlyTools.includes('aula_answer_invitation'), 'write tool must not register when write is off');
+
+  const writeTools = await listToolNames({ AULA_ENABLE_WRITE: '1' });
+  assert.ok(writeTools.includes('aula_report_sick'), 'expected aula_report_sick when AULA_ENABLE_WRITE=1');
+  assert.ok(writeTools.includes('aula_answer_invitation'), 'expected aula_answer_invitation when AULA_ENABLE_WRITE=1');
+
+  const selectiveTools = await listToolNames({ AULA_ENABLE_WRITE: 'aula_answer_invitation' });
+  assert.ok(selectiveTools.includes('aula_answer_invitation'));
+  assert.ok(!selectiveTools.includes('aula_report_sick'));
+});
+

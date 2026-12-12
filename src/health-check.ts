@@ -467,13 +467,16 @@ export async function checkRemoteMcpEndpoint(
       ...(missing.length ? { error: `Missing tools: ${missing.join(', ')}` } : {}),
     };
   } catch (e) {
+    const err = e as Error & { cause?: { code?: string; message?: string } };
+    const causeDetail = err.cause?.code || err.cause?.message;
+    const msg = err.message || String(e);
     return {
       url: mcpUrl,
       ok: false,
       toolCount: 0,
       missingTools: expected,
       latencyMs: Date.now() - t0,
-      error: (e as Error).message || String(e),
+      error: causeDetail ? `${msg} (${causeDetail})` : msg,
     };
   }
 }

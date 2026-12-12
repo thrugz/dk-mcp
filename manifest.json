@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "dk-mcp",
   "display_name": "DK-MCP",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "icon": "icon.png",
   "description": "One MCP server for everyday life in Denmark (23 modules): DBA.dk, GulogGratis, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Svømmehaller, Elpriser & CO2, CVR, Adressevælger, DMI Weather, Sea Temp, Pollen/AQI, DR Nyheder, Folketinget, Danmarks Statistik, Holidays, Valuta, REMA 1000, plus local Bank (PSD2), Aula, Holdsport, and Nemlig.com.",
   "author": {

@@ -28,7 +28,11 @@ export const DK_BATHING_SPOTS: Record<string, { name: string; lat: number; lon: 
   aarhus: { name: 'Aarhus Bugt / Havnebad', lat: 56.163, lon: 10.224 },
 };
 
-export function registerHavTools(server: McpServer, vejr: VejrClient = new VejrClient()): void {
+export function registerHavTools(
+  server: McpServer,
+  vejr: VejrClient = new VejrClient(),
+  fetchImpl: typeof fetch = fetch,
+): void {
   server.registerTool(
     'dk_sea_temp',
     {
@@ -50,7 +54,7 @@ export function registerHavTools(server: McpServer, vejr: VejrClient = new VejrC
           current: 'sea_surface_temperature,wave_height,wave_period',
           timezone: 'Europe/Copenhagen',
         });
-        const res = await fetch(`${MARINE_URL}?${qs}`, {
+        const res = await fetchImpl(`${MARINE_URL}?${qs}`, {
           headers: { accept: 'application/json' },
           signal: AbortSignal.timeout(12_000),
         });
