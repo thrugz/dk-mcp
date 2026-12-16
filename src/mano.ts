@@ -1,0 +1,436 @@
+/**
+ * M.A.N.O. spoke for the public dkmcp.dk server.
+ *
+ * Reports security events to the Skarnlabs M.A.N.O. Hub, enforces Hub IP bans and
+ * runs a small decoy trap for common scanner paths (/.env, /.git/config, /wp-login.php…).
+ *
+ * Off by default: it only runs when both MANO_HUB_URL and MANO_HUB_TOKEN are set, so
+ * self-hosted and stdio users of dk-mcp never talk to the Hub. Nothing here touches MCP
+ * traffic or tool arguments; events carry IP, path, user agent and a small scrubbed detail.
+ * The Hub is never on the request hot path: bans and switches come from a 30 s poll and
+ * events are queued and sent in batches with a 2 s timeout. If the Hub is down, requests
+ * are served as before (last known bans stay in force until they expire).
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+export type ManoSeverity = 'info' | 'warning' | 'critical';
+export type ManoAction = 'logged' | 'trapped' | 'blocked' | 'killed';
+
+export interface ManoEvent {
+  source?: string;
+  kind: string;
+  severity: ManoSeverity;
+  action: ManoAction;
+  ip?: string | null;
+  userAgent?: string | null;
+  path?: string | null;
+  detail?: Record<string, unknown>;
+}
+
+export interface ManoSpokeOptions {
+  hubUrl: string;
+  token: string;
+  host?: string;
+  fetchImpl?: typeof fetch;
+  pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
+  version?: string;
+}
+
+const DECOY_EXACT = new Set([
+  '/.env',
+  '/.env.local',
+  '/.env.production',
+  '/.env.staging',
+  '/.env.backup',
+  '/.git/config',
+  '/.git/head',
+  '/.aws/credentials',
+  '/.docker/config.json',
+  '/.vscode/sftp.json',
+  '/wp-login.php',
+  '/xmlrpc.php',
+  '/actuator/env',
+  '/backup.sql',
+  '/dump.sql',
+  '/phpinfo.php',
+  '/config.php',
+  '/server-status',
+]);
+const DECOY_PREFIXES = ['/wp-admin', '/wp-content/', '/wp-includes/', '/phpmyadmin', '/pma/', '/.git/', '/cgi-bin/'];
+
+const MAX_QUEUE = 200;
+const MAX_BATCH = 50;
+const MAX_EVENTS_PER_SEC = 20;
+const TARPIT_MAX_OPEN = 16;
+const TARPIT_BYTES_PER_TICK = 6; // ~24 B/s at 250 ms ticks
+const TARPIT_BURST = 180;
+const TARPIT_MAX_MS = 30_000;
+
+export function matchDecoy(pathname: string): { subtype: string } | null {
+  const p = pathname.toLowerCase();
+  if (DECOY_EXACT.has(p)) {
+    if (p.startsWith('/.env')) return { subtype: 'env' };
+    if (p.includes('wp-') || p.includes('xmlrpc')) return { subtype: 'wordpress' };
+    if (p.includes('.git')) return { subtype: 'git' };
+    if (p.endsWith('.sql')) return { subtype: 'sql' };
+    return { subtype: 'probe' };
+  }
+  for (const prefix of DECOY_PREFIXES) {
+    if (p === prefix || p.startsWith(prefix)) {
+      return { subtype: prefix.includes('wp-') ? 'wordpress' : prefix.includes('.git') ? 'git' : 'probe' };
+    }
+  }
+  return null;
+}
+
+function clip(value: string | null | undefined, max = 512): string | null {
+  if (!value) return null;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, '');
+  return cleaned.length > max ? cleaned.slice(0, max) : cleaned;
+}
+
+function stripQuery(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const cut = path.search(/[?#]/);
+  return clip(cut === -1 ? path : path.slice(0, cut));
+}
+
+/** Fake but harmless .env body for scanners; obviously-placeholder values, no real canaries. */
+function fakeEnvBody(): string {
+  return [
+    'NODE_ENV=production',
+    'APP_URL=https://dkmcp.dk',
+    'DATABASE_URL=postgres://app:changeme@db.internal:5432/app',
+    'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE',
+    'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+    'REDIS_URL=redis://cache.internal:6379',
+    'SESSION_SECRET=' + 'x'.repeat(64),
+    '',
+  ].join('\n');
+}
+
+export class ManoSpoke {
+  private readonly hubUrl: string;
+  private readonly token: string;
+  private readonly host: string | undefined;
+  private readonly fetchImpl: typeof fetch;
+  private readonly pollIntervalMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly version: string | undefined;
+
+  private queue: Array<Record<string, unknown>> = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private hbTimer: ReturnType<typeof setInterval> | null = null;
+  private bans = new Map<string, number>();
+  private switches: Record<string, { value: string | null; effective: string }> = {};
+  private etag: string | null = null;
+  private secWindow = 0;
+  private writesThisSec = 0;
+  private dropped = 0;
+  private tarpitOpen = 0;
+  private readonly tarpitClosers = new Set<() => void>();
+
+  constructor(opts: ManoSpokeOptions) {
+    this.hubUrl = opts.hubUrl.replace(/\/+$/, '');
+    this.token = opts.token.trim();
+    this.host = opts.host;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 30_000;
+    this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 60_000;
+    this.version = opts.version;
+  }
+
+  /** Reads Hub switch value; fails open to "armed" when the Hub has never answered. */
+  isSwitchEnabled(key: string): boolean {
+    const sw = this.switches[key];
+    const v = (sw ? (sw.value ?? sw.effective) : 'true').toLowerCase();
+    return v === 'true' || v === 'on' || v === '1' || v === 'enforce';
+  }
+
+  isBanned(ip: string | null | undefined, now = Date.now()): boolean {
+    if (!ip) return false;
+    const exp = this.bans.get(ip);
+    if (exp === undefined) return false;
+    if (exp <= now) {
+      this.bans.delete(ip);
+      return false;
+    }
+    return true;
+  }
+
+  getDroppedCount(): number {
+    return this.dropped;
+  }
+
+  record(ev: ManoEvent): void {
+    const sec = Math.floor(Date.now() / 1000);
+    if (sec !== this.secWindow) {
+      this.secWindow = sec;
+      this.writesThisSec = 0;
+    }
+    if (this.writesThisSec >= MAX_EVENTS_PER_SEC) {
+      this.dropped += 1;
+      return;
+    }
+    this.writesThisSec += 1;
+    if (this.queue.length >= MAX_QUEUE) {
+      this.queue.shift();
+      this.dropped += 1;
+    }
+    this.queue.push({
+      source: ev.source ?? 'web',
+      kind: ev.kind,
+      severity: ev.severity,
+      action: ev.action,
+      ip: ev.ip ?? null,
+      userAgent: clip(ev.userAgent),
+      path: stripQuery(ev.path),
+      detail: ev.detail ?? {},
+      host: this.host ?? null,
+      hits: 1,
+      occurredAt: new Date().toISOString(),
+    });
+    if (this.queue.length >= 25) void this.flush();
+    else if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        void this.flush();
+      }, 500);
+      this.flushTimer.unref?.();
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (this.queue.length === 0) return;
+    const batch = this.queue.splice(0, MAX_BATCH);
+    try {
+      const res = await this.fetchImpl(`${this.hubUrl}/v1/events`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
+        body: JSON.stringify({ events: batch }),
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (!res.ok) this.dropped += batch.length;
+    } catch {
+      this.dropped += batch.length;
+    }
+  }
+
+  async poll(): Promise<boolean> {
+    try {
+      const headers: Record<string, string> = { authorization: `Bearer ${this.token}` };
+      if (this.etag) headers['if-none-match'] = this.etag;
+      const res = await this.fetchImpl(`${this.hubUrl}/v1/switches`, {
+        headers,
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (res.status === 304) return true;
+      if (!res.ok) return false;
+      this.etag = res.headers.get('etag');
+      const body = (await res.json()) as {
+        switches?: Record<string, { value: string | null; effective: string }>;
+        bannedIps?: Array<{ ip: string; expiresAt: string }>;
+      };
+      if (body.switches && typeof body.switches === 'object') this.switches = body.switches;
+      if (Array.isArray(body.bannedIps)) {
+        const next = new Map<string, number>();
+        const now = Date.now();
+        for (const b of body.bannedIps) {
+          const exp = Date.parse(b?.expiresAt ?? '');
+          if (typeof b?.ip === 'string' && Number.isFinite(exp) && exp > now) next.set(b.ip, exp);
+        }
+        this.bans = next;
+      }
+      return true;
+    } catch {
+      return false; // keep last known state
+    }
+  }
+
+  async heartbeat(): Promise<boolean> {
+    try {
+      const res = await this.fetchImpl(`${this.hubUrl}/v1/heartbeat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
+        body: JSON.stringify({
+          tarpitOpen: this.tarpitOpen,
+          tarpitMax: TARPIT_MAX_OPEN,
+          droppedEventsCount: this.dropped,
+          placeholderCanaries: true,
+          gitSha: this.version ?? null,
+        }),
+        signal: AbortSignal.timeout(2_000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async registerManifest(): Promise<boolean> {
+    try {
+      const res = await this.fetchImpl(`${this.hubUrl}/v1/manifest`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
+        body: JSON.stringify({
+          switches: [
+            {
+              key: 'decoys_enabled',
+              valueType: 'boolean',
+              allowedValues: ['true', 'false'],
+              armedValues: ['true'],
+              defaultValue: 'true',
+              label: 'Decoy trap',
+              description: 'Serves a slow fake .env to scanners probing /.env, /.git and WordPress paths.',
+              offEffect: 'Scanner probes get a plain 404 and are only logged.',
+              sortOrder: 10,
+            },
+            {
+              key: 'ban_enforcement',
+              valueType: 'boolean',
+              allowedValues: ['true', 'false'],
+              armedValues: ['true'],
+              defaultValue: 'true',
+              label: 'Enforce Hub bans',
+              description: 'Refuses requests (403) from IPs banned in the Hub.',
+              offEffect: 'Banned IPs can use dkmcp.dk until the edge blocks them.',
+              sortOrder: 20,
+            },
+          ],
+          customKinds: [
+            {
+              kind: 'banned_request',
+              label: 'Banned IP refused',
+              verdictClass: 'hostile',
+              kpiBucket: 'blocked',
+              pushPriority: null,
+              cooldownSec: 300,
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(3_000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  start(): void {
+    void this.registerManifest().then(() => this.poll());
+    if (!this.pollTimer) {
+      this.pollTimer = setInterval(() => void this.poll(), this.pollIntervalMs);
+      this.pollTimer.unref?.();
+    }
+    if (!this.hbTimer) {
+      void this.heartbeat();
+      this.hbTimer = setInterval(() => void this.heartbeat(), this.heartbeatIntervalMs);
+      this.hbTimer.unref?.();
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.hbTimer) clearInterval(this.hbTimer);
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.pollTimer = this.hbTimer = this.flushTimer = null;
+    for (const close of Array.from(this.tarpitClosers)) close();
+    await this.flush();
+  }
+
+  /**
+   * Request guard, called before routing. Returns true when it answered the request
+   * (banned IP or decoy path); the caller must then stop.
+   */
+  guard(req: IncomingMessage, res: ServerResponse, pathname: string, ip: string): boolean {
+    const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
+
+    if (this.isBanned(ip) && this.isSwitchEnabled('ban_enforcement')) {
+      this.record({ kind: 'banned_request', severity: 'info', action: 'blocked', ip, userAgent: ua, path: pathname });
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Forbidden');
+      return true;
+    }
+
+    const decoy = matchDecoy(pathname);
+    if (!decoy) return false;
+
+    if (!this.isSwitchEnabled('decoys_enabled')) {
+      this.record({ kind: 'decoy_hit', severity: 'info', action: 'logged', ip, userAgent: ua, path: pathname, detail: { subtype: decoy.subtype, armed: false } });
+      return false; // fall through to the normal 404
+    }
+
+    const saturated = !this.tarpit(res);
+    this.record({
+      kind: 'decoy_hit',
+      severity: 'warning',
+      action: saturated ? 'blocked' : 'trapped',
+      ip,
+      userAgent: ua,
+      path: pathname,
+      detail: { subtype: decoy.subtype, saturated },
+    });
+    return true;
+  }
+
+  /** Slow-drips a fake .env (max 16 at once). Returns false and sends a 404 when full. */
+  private tarpit(res: ServerResponse): boolean {
+    if (this.tarpitOpen >= TARPIT_MAX_OPEN) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Not Found');
+      return false;
+    }
+    this.tarpitOpen += 1;
+    const buf = Buffer.from(fakeEnvBody(), 'utf8');
+    let offset = Math.min(buf.length, TARPIT_BURST);
+    let closed = false;
+    let tick: ReturnType<typeof setInterval> | null = null;
+    let limit: ReturnType<typeof setTimeout> | null = null;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (tick) clearInterval(tick);
+      if (limit) clearTimeout(limit);
+      this.tarpitClosers.delete(close);
+      this.tarpitOpen = Math.max(0, this.tarpitOpen - 1);
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch {
+          // socket already gone
+        }
+      }
+    };
+    this.tarpitClosers.add(close);
+    res.on('close', close);
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.write(buf.subarray(0, offset));
+    if (offset >= buf.length) {
+      close();
+      return true;
+    }
+    tick = setInterval(() => {
+      if (closed || res.writableEnded) return close();
+      const end = Math.min(buf.length, offset + TARPIT_BYTES_PER_TICK);
+      res.write(buf.subarray(offset, end));
+      offset = end;
+      if (offset >= buf.length) close();
+    }, 250);
+    tick.unref?.();
+    limit = setTimeout(close, TARPIT_MAX_MS);
+    limit.unref?.();
+    return true;
+  }
+}
+
+/** Builds the spoke from env (MANO_HUB_URL + MANO_HUB_TOKEN), or null when not configured. */
+export function createManoSpokeFromEnv(env: NodeJS.ProcessEnv = process.env, version?: string): ManoSpoke | null {
+  const hubUrl = env.MANO_HUB_URL?.trim() || '';
+  const token = env.MANO_HUB_TOKEN?.trim() || '';
+  if (!hubUrl || !token) return null;
+  if (!/^https:\/\//i.test(hubUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(hubUrl)) return null;
+  return new ManoSpoke({ hubUrl, token, host: env.MANO_HOST?.trim() || 'dkmcp.dk', version });
+}

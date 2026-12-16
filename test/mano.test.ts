@@ -1,0 +1,103 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { createManoSpokeFromEnv, ManoSpoke, matchDecoy } from '../src/mano.js';
+import { createPublicHttpApp } from '../src/http-server.js';
+
+function fakeHub() {
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  let bannedIps: Array<{ ip: string; expiresAt: string }> = [];
+  let switches: Record<string, { value: string | null; effective: string }> = {};
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url.endsWith('/v1/switches')) {
+      return new Response(JSON.stringify({ switches, bannedIps }), { status: 200, headers: { etag: 'W/"1"' } });
+    }
+    return new Response('{}', { status: 202 });
+  }) as typeof fetch;
+  return {
+    calls,
+    fetchImpl,
+    ban: (ip: string) => (bannedIps = [{ ip, expiresAt: new Date(Date.now() + 60_000).toISOString() }]),
+    setSwitch: (key: string, value: string) => (switches = { ...switches, [key]: { value, effective: value } }),
+  };
+}
+
+async function listen(app: ReturnType<typeof createPublicHttpApp>) {
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
+  return `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+}
+
+test('mano: spoke is off unless both env vars are set', () => {
+  assert.equal(createManoSpokeFromEnv({}), null);
+  assert.equal(createManoSpokeFromEnv({ MANO_HUB_URL: 'https://mano.example' }), null);
+  assert.equal(createManoSpokeFromEnv({ MANO_HUB_URL: 'http://evil.example', MANO_HUB_TOKEN: 't' }), null);
+  assert.ok(createManoSpokeFromEnv({ MANO_HUB_URL: 'https://mano.example', MANO_HUB_TOKEN: 't' }));
+});
+
+test('mano: decoy matcher', () => {
+  assert.equal(matchDecoy('/.env')?.subtype, 'env');
+  assert.equal(matchDecoy('/WP-LOGIN.php')?.subtype, 'wordpress');
+  assert.equal(matchDecoy('/.git/HEAD')?.subtype, 'git');
+  assert.equal(matchDecoy('/mcp'), null);
+  assert.equal(matchDecoy('/llms.txt'), null);
+});
+
+test('mano: decoy path is trapped and reported, normal paths untouched', async () => {
+  const hub = fakeHub();
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    const res = await fetch(`${base}/.env?x=1`, { signal: AbortSignal.timeout(500) }).catch(() => null);
+    assert.ok(res === null || res.status === 200);
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+    await mano.flush();
+    const events = hub.calls.filter((c) => c.url.endsWith('/v1/events')).flatMap((c) => (c.body as { events: Array<Record<string, unknown>> }).events);
+    const hit = events.find((e) => e.kind === 'decoy_hit');
+    assert.ok(hit, 'decoy_hit reported');
+    assert.equal(hit.action, 'trapped');
+    assert.equal(hit.path, '/.env');
+    assert.equal(hub.calls[0]?.url.endsWith('/v1/manifest'), true);
+    assert.equal(events.some((e) => e.path === '/health'), false);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
+test('mano: banned IP gets 403; switch off lets it through', async () => {
+  const hub = fakeHub();
+  hub.ban('127.0.0.1');
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  await mano.poll();
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    assert.equal((await fetch(`${base}/health`)).status, 403);
+    hub.setSwitch('ban_enforcement', 'false');
+    await mano.poll();
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
+test('mano: decoys switched off fall through to 404', async () => {
+  const hub = fakeHub();
+  hub.setSwitch('decoys_enabled', 'false');
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  await mano.poll();
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    assert.equal((await fetch(`${base}/.env`)).status, 404);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});

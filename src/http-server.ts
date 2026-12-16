@@ -47,8 +47,11 @@ import { DK_ICON_ROUTES } from './ui/flag-icon.js';
 import { renderLandingPage } from './ui/landing.js';
 import { detectLang } from './ui/i18n.js';
 import { VERSION } from './version.js';
+import { createManoSpokeFromEnv, ManoSpoke } from './mano.js';
 
 export interface HttpServerOptions {
+  /** M.A.N.O. Hub spoke; undefined = build from MANO_HUB_URL/MANO_HUB_TOKEN, null = off. */
+  mano?: ManoSpoke | null;
   port?: number;
   host?: string;
   corsOrigin?: string;
@@ -620,6 +623,18 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     void pulse.get().catch(() => undefined);
   }
 
+  const mano = opts.mano === undefined ? createManoSpokeFromEnv(process.env, VERSION) : opts.mano;
+  mano?.start();
+  const noteRateLimited = (ip: string, path: string, req: IncomingMessage) =>
+    mano?.record({
+      kind: 'rate_limited',
+      severity: 'info',
+      action: 'blocked',
+      ip,
+      path,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+    });
+
   let inflightMcp = 0;
 
   const getSsrPulse = async () => {
@@ -685,6 +700,9 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       return;
     }
 
+    const ip = extractClientIp(req, trustProxy);
+    if (mano && mano.guard(req, res, url.pathname, ip)) return;
+
     if (url.pathname === '/health' && isRead) {
       setBaseSecurityHeaders(res, req, 'api');
       setCors(res, req, corsOrigin, allowedOrigins);
@@ -722,7 +740,6 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       return;
     }
 
-    const ip = extractClientIp(req, trustProxy);
 
     if (
       isRead &&
@@ -826,6 +843,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       const rl = readLimiter.check(ip);
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -844,6 +862,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       const rl = readLimiter.check(ip);
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -863,6 +882,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       const rl = readLimiter.check(ip);
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -876,6 +896,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       const rl = readLimiter.check(ip);
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -891,6 +912,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       const rl = readLimiter.check(ip);
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -906,6 +928,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
         setBaseSecurityHeaders(res, req, 'api');
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
@@ -1076,6 +1099,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       setRateLimitHeaders(res, rl);
       if (!rl.allowed) {
         res.setHeader('retry-after', String(rl.resetSeconds));
+        noteRateLimited(ip, url.pathname, req);
         sendJson(res, 429, {
           jsonrpc: '2.0',
           error: { code: -32000, message: 'Rate limit exceeded. Please slow down.' },
@@ -1156,7 +1180,10 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
   server.keepAliveTimeout = 5_000;
   server.maxHeadersCount = 64;
 
-  server.on('close', () => statusMonitor.stop());
+  server.on('close', () => {
+    statusMonitor.stop();
+    void mano?.stop();
+  });
   return server;
 }
 
