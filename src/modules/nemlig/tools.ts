@@ -20,7 +20,7 @@ export function registerNemligTools(
     'nemlig_search',
     {
       title: 'Search Nemlig.com products',
-      description: 'Search groceries on nemlig.com (uses your delivery zone and timeslot). Returns product id, name, price, unit price, and organic label.',
+      description: 'Search groceries on nemlig.com (check availability for your delivery slot on Nemlig). Returns product id, name, price, unit price, and organic label.',
       inputSchema: {
         query: z.string().min(1).describe('Danish product query, e.g. "mælk", "rugbrød", "æbler"'),
         limit: z.number().int().min(1).max(30).default(10),

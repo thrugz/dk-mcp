@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { CookieJar } from 'tough-cookie';
 
 const BASE = 'https://www.nemlig.com';
-const SEARCH = 'https://webapi.prod.knl.nemlig.it/searchgateway/api/search';
+const SEARCH = 'https://webapi.prod.knl.nemlig.it/productbff/api/v2/web/search/products';
 const HEADERS: Record<string, string> = {
   'Device-Size': 'desktop',
   Platform: 'web',
@@ -17,7 +17,6 @@ const HEADERS: Record<string, string> = {
 };
 
 const TOKEN_TTL_MS = 280_000;
-const PARAMS_TTL_MS = 1_800_000;
 
 export class NemligError extends Error {
   constructor(message: string) {
@@ -53,8 +52,6 @@ export class NemligClient {
   private bearer = '';
   private xsrf = '';
   private authAt = 0;
-  private searchParams: Record<string, string> | undefined;
-  private paramsAt = 0;
   private cookies = new CookieJar();
 
   constructor(
@@ -202,60 +199,36 @@ export class NemligClient {
     return res;
   }
 
-  private async getSearchParams(): Promise<Record<string, string>> {
-    if (this.searchParams && Date.now() - this.paramsAt < PARAMS_TTL_MS) return this.searchParams;
-    const appRes = await this.authReq('/webapi/v2/AppSettings/Website');
-    if (appRes.status >= 400) throw new NemligError(`app settings: HTTP ${appRes.status}`);
-    const timestamp = String(((appRes.json as Record<string, unknown> | null) ?? {}).CombinedProductsAndSitecoreTimestamp ?? '');
-
-    const pageRes = await this.authReq('/?GetAsJson=1');
-    if (pageRes.status >= 400) throw new NemligError(`page settings: HTTP ${pageRes.status}`);
-    const page = (pageRes.json as Record<string, unknown> | null) ?? {};
-    const settings = (page.Settings && typeof page.Settings === 'object' ? (page.Settings as Record<string, unknown>) : page);
-    const params = {
-      timestamp,
-      timeslotUtc: String(settings.TimeslotUtc ?? ''),
-      deliveryZoneId: String(settings.DeliveryZoneId ?? ''),
-    };
-    if (!params.timestamp || !params.timeslotUtc || !params.deliveryZoneId) {
-      throw new NemligError('search parameters missing from page settings');
-    }
-    this.searchParams = params;
-    this.paramsAt = Date.now();
-    return params;
-  }
-
   async search(query: string, limit = 10): Promise<NemligProduct[]> {
-    const sp = await this.getSearchParams();
-    const qs = new URLSearchParams({ query, take: String(limit), ...sp });
+    const qs = new URLSearchParams({ query, take: String(limit), skip: '0' });
     const res = await this.authReq(`${SEARCH}?${qs}`);
-    if (res.status >= 400) throw new NemligError(`search "${query}": HTTP ${res.status}`);
-    const data = (res.json as Record<string, unknown> | null) ?? {};
-    const raw = data.Products ?? data.products ?? [];
-    const items: Record<string, unknown>[] = Array.isArray(raw)
-      ? (raw as Record<string, unknown>[])
-      : Array.isArray((raw as Record<string, unknown>)?.Products)
-        ? ((raw as Record<string, unknown>).Products as Record<string, unknown>[])
-        : [];
-    return items
-      .map((p) => {
-        const idNum = Number(p.Id || p.ProductId);
-        if (!Number.isFinite(idNum) || idNum <= 0) return null;
-        const labels = Array.isArray(p.Labels)
-          ? p.Labels.map((l) => (typeof l === 'object' && l ? String((l as Record<string, unknown>).Name ?? '') : String(l))).filter(Boolean)
-          : [];
-        const name = String(p.Name ?? '');
-        const price = typeof p.Price === 'number' && Number.isFinite(p.Price) ? p.Price : null;
-        return {
-          id: Math.trunc(idNum),
-          name,
-          price,
-          unitPrice: String(p.UnitPrice ?? ''),
-          labels,
-          organic: labels.some((l) => l.toLowerCase().includes('kologisk')) || name.toLowerCase().includes('øko'),
-        };
-      })
-      .filter((p): p is NemligProduct => p !== null);
+    if (res.status >= 400) throw new NemligError(`search: HTTP ${res.status}`);
+    const data = res.json as { searchResult?: { items?: unknown } } | null;
+    const items = data?.searchResult?.items;
+    if (!Array.isArray(items)) throw new NemligError('Unexpected Nemlig search response.');
+
+    const products: NemligProduct[] = [];
+    for (const item of items) {
+      if (item?.type !== 'product') continue; // Results can include banners.
+      const p = item.product as Record<string, unknown> | undefined;
+      const id = typeof p?.id === 'string' && /^\d+$/.test(p.id) ? Number(p.id) : p?.id;
+      if (!p || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || typeof p.title !== 'string' || !p.title.trim()) {
+        throw new NemligError('Invalid product in Nemlig search results.');
+      }
+      const certificates = Array.isArray(p.certificates) ? p.certificates : [];
+      const labels = certificates.map((c) => String(c?.text ?? '')).filter(Boolean);
+      const name = [p.title, p.description].filter(Boolean).join(' / ');
+      // Product BFF amounts are in øre, unlike the old search gateway's DKK values.
+      const unit = (p.pricePerUnit as { value?: unknown } | null)?.value;
+      products.push({
+        id, name, labels,
+        price: typeof p.price === 'number' && Number.isFinite(p.price) ? p.price / 100 : null,
+        unitPrice: typeof unit === 'number' && Number.isFinite(unit) && p.unitOfMeasure
+          ? `${(unit / 100).toFixed(2)} kr./${String(p.unitOfMeasure).replace(/\.$/, '')}` : '',
+        organic: certificates.some((c) => /^(dk|eu)Organic$/i.test(c?.type)) || /øko/i.test(p.title),
+      });
+    }
+    return products.slice(0, limit);
   }
 
   async basket(): Promise<NemligBasket> {

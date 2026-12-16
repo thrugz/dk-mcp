@@ -265,18 +265,12 @@ test('nemlig client performs 3-step login, searches, and detects organic product
     if (url.endsWith('/webapi/Token')) return new Response(JSON.stringify({ access_token: 'tok1' }), { status: 200 });
     if (url.endsWith('/webapi/login')) return new Response(JSON.stringify({ IsLoggedIn: true }), { status: 200 });
     if (url.endsWith('/webapi/v2/AppSettings/Website')) {
-      return new Response(JSON.stringify({ CombinedProductsAndSitecoreTimestamp: 'ts1' }), { status: 200 });
+      throw new Error('Product search should not need legacy page settings');
     }
-    if (url.endsWith('/?GetAsJson=1')) {
-      return new Response(JSON.stringify({ Settings: { TimeslotUtc: '2026121208-60', DeliveryZoneId: '1' } }), { status: 200 });
-    }
-    if (url.includes('/searchgateway/api/search')) {
-      return new Response(
-        JSON.stringify({
-          Products: { Products: [{ Id: 42, Name: 'Øko Letmælk', Price: 14.95, UnitPrice: '14,95 kr/L', Labels: [{ Name: 'Økologisk' }] }] },
-        }),
-        { status: 200 },
-      );
+    if (url.includes('/productbff/api/v2/web/search/products')) {
+      return Response.json({ searchResult: { items: [{ type: 'product', product: {
+        id: '42', title: 'Øko Letmælk', price: 1495, certificates: [{ type: 'dkOrganic', text: 'Økologisk' }],
+      } }] } });
     }
     return new Response('{}', { status: 404 });
   }) as unknown as typeof fetch;
