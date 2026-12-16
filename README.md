@@ -261,6 +261,8 @@ All 34 public sources are also verified automatically every week via GitHub Acti
 | `DK_STATUS_INTERVAL_HOURS` | `12` | Background live-verification cadence for `GET /status.json` (`DK_STATUS_PROBE=0` disables) |
 | `DK_NO_UPDATE_CHECK` | off | `1` disables the anonymous version check in `dk_status` |
 
+**Nemlig basket edits:** With writes enabled, call `nemlig_add`, `nemlig_set_quantity` or `nemlig_clear` without confirmation to see a preview. Show it to the user. After approval repeat the exact call with `confirm=true` and the returned `previewId`. Only the latest preview is valid, once, for five minutes. If the basket changes, preview again.
+
 ---
 
 ## Licence

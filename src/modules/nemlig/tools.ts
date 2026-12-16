@@ -1,10 +1,11 @@
 /** MCP tools for nemlig.com (Danish online groceries). Checkout always stays with the user. */
 
+import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { formatDkk } from '../../core/format.js';
 import { fail, ok } from '../../core/result.js';
-import { NemligClient } from './client.js';
+import { type NemligBasket, NemligClient } from './client.js';
 
 export function registerNemligTools(
   server: McpServer,
@@ -74,71 +75,105 @@ export function registerNemligTools(
     },
   );
 
-  if (!opts.writeEnabled) return;
+  if (opts.writeEnabled) registerNemligWriteTools(server, getClient);
+}
+
+type Approval = { confirm?: boolean; previewId?: string };
+const approval = {
+  confirm: z.boolean().optional(),
+  previewId: z.string().uuid().optional().describe('Single-use id from the preview, valid for five minutes'),
+};
+const instructions = ' Preview first, then pass the returned previewId and confirm=true only after user approval.';
+
+export function registerNemligWriteTools(server: McpServer, getClient: () => NemligClient): void {
+  let pending: { id: string; client: NemligClient; key: string; expires: number } | undefined;
+  let busy = false;
+
+  async function edit(
+    request: Approval,
+    action: { kind: 'add' | 'set'; productId: number; quantity: number } | { kind: 'clear' },
+    run: (client: NemligClient, basket: NemligBasket) => Promise<string>,
+  ) {
+    if (busy) return fail('Another Nemlig edit is in progress.');
+    busy = true;
+    try {
+      const previous = pending;
+      pending = undefined;
+      if (request.confirm && (!previous || previous.id !== request.previewId || previous.expires <= Date.now())) {
+        return fail('Missing or expired Nemlig preview. Preview the edit again.');
+      }
+      const client = getClient();
+      const basket = await client.basket();
+      const lines = basket.lines.map((l) => [l.productId, l.quantity]);
+      const key = JSON.stringify([action, lines]);
+      if (!request.confirm) {
+        if (action.kind === 'clear' && !lines.length) return ok('Your Nemlig basket is already empty.');
+        const id = randomUUID();
+        pending = { id, client, key, expires: Date.now() + 300_000 };
+        const items = basket.lines.map((l) => `[${l.productId}] ${l.quantity}x ${l.name}`).join(', ');
+        const description = action.kind === 'clear' ? 'Clear basket'
+          : action.kind === 'add' ? `Add ${action.quantity}x product ${action.productId}`
+          : `Set product ${action.productId} quantity to ${action.quantity}`;
+        return ok(`PREVIEW: ${description}. Current basket: ${items || 'empty'}. After approval pass confirm=true and previewId=${id}`);
+      }
+      if (!previous || previous.client !== client || previous.key !== key || previous.expires <= Date.now()) {
+        return fail('Nemlig basket or edit changed. Preview again and ask for approval.');
+      }
+      return ok(await run(client, basket));
+    } catch (e) {
+      return fail(e);
+    } finally {
+      busy = false;
+    }
+  }
 
   server.registerTool(
     'nemlig_add',
     {
       title: 'Add product to Nemlig basket',
-      description: 'Add a product to your nemlig.com basket (increments existing quantity). Never places an order.',
+      description: 'Increment a product quantity. Never places an order.' + instructions,
       inputSchema: {
         productId: z.number().int().positive().describe('Product id from nemlig_search'),
         quantity: z.number().int().min(1).max(50).default(1),
+        ...approval,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ productId, quantity }) => {
-      try {
-        const nextQty = await getClient().add(productId, quantity);
-        return ok(`Added ${quantity}x product ${productId} to your Nemlig basket (quantity is now ${nextQty}).`);
-      } catch (e) {
-        return fail(e);
-      }
-    },
+    (args) => edit(args, { kind: 'add', productId: args.productId, quantity: args.quantity }, async (client) => {
+      const next = await client.add(args.productId, args.quantity);
+      return `Added ${args.quantity}x product ${args.productId} to your Nemlig basket (quantity is now ${next}).`;
+    }),
   );
 
   server.registerTool(
     'nemlig_set_quantity',
     {
       title: 'Set product quantity in Nemlig basket',
-      description: 'Set the exact quantity of a product in your nemlig.com basket (0 removes it).',
+      description: 'Set the exact quantity of a product (0 removes it).' + instructions,
       inputSchema: {
         productId: z.number().int().positive(),
         quantity: z.number().int().min(0).max(50),
+        ...approval,
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ productId, quantity }) => {
-      try {
-        await getClient().setQuantity(productId, quantity);
-        return ok(quantity === 0 ? `Removed product ${productId} from your Nemlig basket.` : `Set product ${productId} quantity to ${quantity}.`);
-      } catch (e) {
-        return fail(e);
-      }
-    },
+    (args) => edit(args, { kind: 'set', productId: args.productId, quantity: args.quantity }, async (client) => {
+      await client.setQuantity(args.productId, args.quantity);
+      return args.quantity === 0 ? `Removed product ${args.productId} from your Nemlig basket.` : `Set product ${args.productId} quantity to ${args.quantity}.`;
+    }),
   );
 
   server.registerTool(
     'nemlig_clear',
     {
       title: 'Empty Nemlig basket',
-      description: 'Remove all items from your nemlig.com basket. Previews first; pass confirm=true only after the user says yes.',
-      inputSchema: { confirm: z.boolean().optional() },
+      description: 'Remove all items from your Nemlig basket.' + instructions,
+      inputSchema: approval,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ confirm }) => {
-      try {
-        const b = await getClient().basket();
-        const removableCount = b.lines.filter((l) => l.productId > 0).length;
-        if (!removableCount) return ok('Your Nemlig basket is already empty.');
-        if (!confirm) {
-          return ok(`PREVIEW: This will remove all ${removableCount} items from your Nemlig basket. Pass confirm=true after the user confirms.`);
-        }
-        const removed = await getClient().clear(b);
-        return ok(`Cleared ${removed} items from your Nemlig basket.`);
-      } catch (e) {
-        return fail(e);
-      }
-    },
+    (args) => edit(args, { kind: 'clear' }, async (client, basket) => {
+      const removed = await client.clear(basket);
+      return `Cleared ${removed} items from your Nemlig basket.`;
+    }),
   );
 }
