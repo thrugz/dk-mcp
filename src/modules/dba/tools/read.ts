@@ -134,13 +134,18 @@ export function registerReadTools(server: McpServer, http: Http): void {
       try {
         const { pages = 1, mustContain, exclude, dropAccessories = true, ...input } = args;
         const all = [];
+        const seen = new Set<string>();
         let total = 0;
         let webUrl = '';
         for (let page = 1; page <= pages; page++) {
           const r = await search(http, { ...(input as SearchInput), tradeType: (input.tradeType as SearchInput['tradeType']) ?? 'for_sale', page });
           total = r.total;
           webUrl = r.webUrl;
-          all.push(...r.listings);
+          for (const listing of r.listings) {
+            if (seen.has(listing.id)) continue;
+            seen.add(listing.id);
+            all.push(listing);
+          }
           if (page >= r.lastPage) break;
         }
         const { kept, dropped } = filterComparable(all, { query: input.query, mustContain, exclude, dropAccessories });
