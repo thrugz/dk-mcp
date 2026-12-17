@@ -259,41 +259,101 @@ export class NemligClient {
   }
 
   async basket(): Promise<NemligBasket> {
+    const basket = await this.fetchBasket();
+    if (this.hadProducts && !basket.lines.length) {
+      throw new NemligError('Basket unexpectedly empty. Check the app. If intentional, restart the local server.');
+    }
+    this.hadProducts = basket.lines.length > 0;
+    return basket;
+  }
+
+  private async fetchBasket(): Promise<NemligBasket> {
+    if (this.unverifiedEdit) throw new NemligError('Cannot verify previous basket change. Check the app. Do not retry.');
     const res = await this.authReq('/webapi/basket/GetBasket');
-    if (res.status >= 400) throw new NemligError(`basket: HTTP ${res.status}`);
-    const raw = (res.json as Record<string, unknown> | null) ?? {};
-    const rawLines = Array.isArray(raw.Lines) ? raw.Lines : Array.isArray(raw.lines) ? raw.lines : [];
-    const lines: NemligBasketLine[] = (rawLines as Record<string, unknown>[]).map((l) => {
-      const pidNum = Number(l.ProductId || l.productId || l.Id || 0);
-      const productId = Number.isFinite(pidNum) && pidNum > 0 ? Math.trunc(pidNum) : 0;
+    if (res.status !== 200) throw new NemligError(`basket: HTTP ${res.status}`);
+    const raw = res.json as Record<string, unknown> | null;
+    const rawLines = raw?.Lines ?? raw?.lines;
+    if (!raw || !Array.isArray(rawLines)) throw new NemligError('Cannot read Nemlig basket lines. Check the app.');
+    const id = raw.BasketId ?? raw.basketId;
+    if (('BasketId' in raw && 'basketId' in raw) ||
+        (id != null && !(typeof id === 'string' ? id.trim() && !/^0+$/.test(id.trim()) : positiveInteger(id))) ||
+        (this.basketId !== undefined && this.basketId !== id)) {
+      throw new NemligError('Missing or changed Nemlig basket identity. Check the app.');
+    }
+    // Never present a partial basket as complete.
+    if (('Lines' in raw && 'lines' in raw) || raw.Error || raw.error ||
+        [raw.errors, raw.Errors].some(v => v != null && (!Array.isArray(v) || v.length > 0)) ||
+        [raw.Success, raw.success, raw.IsComplete, raw.isComplete].some(v => v !== undefined && v !== true) ||
+        [raw.IsPartial, raw.isPartial, raw.Partial, raw.partial, raw.HasMore, raw.hasMore].some(v => v !== undefined && v !== false) ||
+        [raw.Recipes, raw.MealBoxes, raw.recipes, raw.mealBoxes].some((v) => v != null && (!Array.isArray(v) || v.length)) ||
+        (!rawLines.length && Number(raw.NumberOfProducts) > 0)) {
+      throw new NemligError('Incomplete or ambiguous Nemlig basket. Check the app.');
+    }
+    const ids = new Set<number>();
+    const lines: NemligBasketLine[] = rawLines.map((l) => {
+      if (!l || typeof l !== 'object' || ('ProductId' in l && 'productId' in l) || ('Quantity' in l && 'quantity' in l)) {
+        throw new NemligError('Ambiguous Nemlig basket line.');
+      }
+      const productId = positiveInteger('ProductId' in l ? l.ProductId : 'productId' in l ? l.productId : l.Id);
+      const quantity = positiveInteger('Quantity' in l ? l.Quantity : l.quantity);
+      if (!productId || !quantity || ids.has(productId)) throw new NemligError('Invalid or duplicate Nemlig basket line.');
+      ids.add(productId);
       return {
         productId,
-        name: String(l.ProductName ?? l.Name ?? l.name ?? `(product ${productId || '?'})`),
-        quantity: Number(l.Quantity ?? l.quantity ?? 0),
+        name: String(l.ProductName ?? l.Name ?? l.name ?? `(product ${productId})`),
+        quantity,
         price: typeof l.Price === 'number' ? l.Price : undefined,
         totalPrice: typeof l.TotalPrice === 'number' ? l.TotalPrice : undefined,
       };
     });
-    return {
-      total: typeof raw.Total === 'number' ? raw.Total : typeof raw.TotalProductPrice === 'number' ? raw.TotalProductPrice : undefined,
-      lines,
-      raw,
-    };
+    if ([raw.LineCount, raw.lineCount, raw.NumberOfLines, raw.numberOfLines]
+        .some(v => v !== undefined && v !== lines.length && v !== String(lines.length))) {
+      throw new NemligError('Incomplete Nemlig basket. Check the app.');
+    }
+    if (typeof id === 'string' || typeof id === 'number') this.basketId = id;
+    const total = raw.Total ?? raw.TotalProductsPrice ?? raw.TotalProductPrice;
+    return { total: typeof total === 'number' ? total : undefined, lines, raw };
+  }
+
+  private hadProducts = false;
+  private basketId?: string | number;
+  private unverifiedEdit = false;
+
+  private async update(before: NemligBasket, productId: number, quantity: number): Promise<NemligBasket> {
+    if (!Number.isSafeInteger(productId) || productId <= 0 || !Number.isSafeInteger(quantity) || quantity < 0) {
+      throw new NemligError('Invalid basket product or quantity.');
+    }
+    if (this.unverifiedEdit || this.basketId === undefined || (before.raw.BasketId ?? before.raw.basketId) !== this.basketId) {
+      throw new NemligError('Cannot verify basket identity. Check the app.');
+    }
+    const res = await this.authReq('/webapi/basket/AddToBasket', {
+      method: 'POST', json: { ProductId: productId, Quantity: quantity },
+    });
+    if (res.status >= 400) throw new NemligError(`set quantity of ${productId}: HTTP ${res.status}`);
+    // A successful HTTP response alone does not mean the requested quantity was applied.
+    const expected = new Map(before.lines.map(l => [l.productId, l.quantity]));
+    if (quantity === 0) expected.delete(productId);
+    else expected.set(productId, quantity);
+    const after = await this.fetchBasket().catch(() => undefined);
+    if (!after || after.lines.length !== expected.size ||
+        after.lines.some(l => expected.get(l.productId) !== l.quantity)) {
+      this.unverifiedEdit = true;
+      throw new NemligError('Could not verify the basket change. Check the app. Do not retry.');
+    }
+    this.hadProducts = after.lines.length > 0;
+    return after;
   }
 
   async setQuantity(productId: number, quantity: number): Promise<void> {
-    const res = await this.authReq('/webapi/basket/AddToBasket', {
-      method: 'POST',
-      json: { ProductId: Math.trunc(productId), Quantity: Math.trunc(quantity) },
-    });
-    if (res.status >= 400) throw new NemligError(`set quantity of ${productId}: HTTP ${res.status}`);
+    await this.update(await this.basket(), productId, quantity);
   }
 
   async add(productId: number, quantity = 1): Promise<number> {
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new NemligError('Invalid basket increment.');
     const b = await this.basket();
-    const existing = b.lines.find((l) => l.productId === Math.trunc(productId))?.quantity ?? 0;
-    const next = existing + Math.trunc(quantity);
-    await this.setQuantity(productId, next);
+    const existing = b.lines.find((l) => l.productId === productId)?.quantity ?? 0;
+    const next = existing + quantity;
+    await this.update(b, productId, next);
     return next;
   }
 
@@ -302,11 +362,17 @@ export class NemligClient {
   }
 
   async clear(existingBasket?: NemligBasket): Promise<number> {
-    const b = existingBasket ?? (await this.basket());
-    const removable = b.lines.filter((line) => line.productId > 0);
-    for (const line of removable) {
-      await this.remove(line.productId);
+    let current = existingBasket ?? (await this.basket());
+    const initial = current.lines;
+    for (const line of initial) {
+      current = await this.update(current, line.productId, 0);
     }
-    return removable.length;
+    if (current.lines.length) throw new NemligError('Cannot verify an empty basket. Check the app.');
+    return initial.length;
   }
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
