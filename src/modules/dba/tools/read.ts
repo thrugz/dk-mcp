@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { Http } from '../http.js';
 import { getItem, renderItem } from '../item.js';
-import { filterComparable, priceStats, renderStats } from '../price.js';
+import { filterComparable, isComparablePrice, priceStats, renderStats } from '../price.js';
 import { CONDITIONS, SELLERS, SORTS, TRADE_TYPES, flattenFilter, renderListing, search, SearchInput } from '../search.js';
 import { ok, fail } from './result.js';
 
@@ -145,13 +145,15 @@ export function registerReadTools(server: McpServer, http: Http): void {
         }
         const { kept, dropped } = filterComparable(all, { query: input.query, mustContain, exclude, dropAccessories });
         const stats = priceStats(kept);
-        if (!stats) return ok(`No priced comparable listings (${total} results, ${dropped} left out as accessories or other models). Loosen mustContain or exclude.`);
+        if (!stats) return ok(`Too few comparable asking prices to estimate. At least three valid for-sale ads are required. ${webUrl}`);
         const excludedPrices = kept.length - stats.count;
         const notes = [
           dropped ? `${dropped} left out as accessories or other models` : undefined,
-          excludedPrices ? `${excludedPrices} without valid price or extreme outliers` : undefined,
+          excludedPrices ? `${excludedPrices} without a valid for-sale price or extreme outliers` : undefined,
         ].filter(Boolean);
-        const examples = kept.filter((l) => l.priceAmount && l.priceAmount >= stats.p25 && l.priceAmount <= stats.p75).slice(0, 8);
+        const examples = kept.filter((l) =>
+          isComparablePrice(l) && l.priceAmount >= stats.p25 && l.priceAmount <= stats.p75,
+        ).slice(0, 8);
         return ok(
           [
             `${total.toLocaleString('da-DK')} matching listings, sampled ${all.length}, compared ${stats.count}${notes.length ? ` (${notes.join('; ')})` : ''}.`,
