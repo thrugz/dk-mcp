@@ -331,6 +331,8 @@ export class PriserClient {
   private async callPrisjagt<T>(query: string, variables: Record<string, unknown>): Promise<T> {
     const res = await this.fetchImpl(PRISJAGT_BFF, {
       method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
       headers: {
         'user-agent': UA,
         'content-type': 'application/json',
@@ -339,12 +341,11 @@ export class PriserClient {
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`Prisjagt.dk answered HTTP ${res.status}`);
+    if (res.status !== 200 || res.redirected) throw new Error(`Prisjagt.dk answered HTTP ${res.status}`);
     const body = (await res.json()) as { data?: T; errors?: { message?: string }[] };
-    if (!body.data && body.errors?.length) {
-      throw new Error(`Prisjagt.dk GraphQL error: ${body.errors[0]?.message ?? 'unknown error'}`);
+    if (!body?.data || (body.errors != null && (!Array.isArray(body.errors) || body.errors.length))) {
+      throw new Error('Prisjagt.dk returned incomplete data. Results are unavailable.');
     }
-    if (!body.data) throw new Error('Prisjagt.dk returned empty response.');
     return body.data;
   }
 
@@ -478,14 +479,14 @@ export class PriserClient {
     );
 
     const prod = data.product;
-    if (!prod || !prod.name) {
-      throw new Error(`Prisjagt.dk product ${id} was not found.`);
+    if (!prod || prod.id !== id || !prod.name?.trim() || !Array.isArray(prod.prices?.nodes)) {
+      throw new Error('Cannot verify Prisjagt product identity and offer rows.');
     }
 
     const offers: PriserOffer[] = [];
-    for (const o of prod.prices?.nodes ?? []) {
+    for (const o of prod.prices.nodes) {
       const store = o.store?.name?.trim();
-      if (!store) continue;
+      if (!store) throw new Error('Cannot verify a Prisjagt shop.');
       const excl = finitePositive(o.price?.exclShipping);
       const incl = finitePositive(o.price?.inclShipping);
       if (excl === undefined && incl === undefined) continue;
@@ -508,7 +509,7 @@ export class PriserClient {
     });
 
     const result: PriserOffersResult = {
-      id: String(prod.id ?? id),
+      id: String(prod.id),
       title: prod.name.trim(),
       brand: prod.brand?.name?.trim() || undefined,
       category: prod.category?.name?.trim() || undefined,
