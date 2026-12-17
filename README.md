@@ -259,7 +259,7 @@ All 34 public sources are also verified automatically every week via GitHub Acti
 | `PORT` / `DK_HTTP_PORT` | `3000` | Port for `serve-http` |
 | `DK_HTTP_RATE_LIMIT` | `30` | Max requests/min per IP in `serve-http` |
 | `DK_STATUS_INTERVAL_HOURS` | `12` | Background live-verification cadence for `GET /status.json` (`DK_STATUS_PROBE=0` disables) |
-| `DK_NO_UPDATE_CHECK` | off | `1` disables the anonymous version check in `dk_status` |
+| `DK_NO_UPDATE_CHECK` | `1` | `dk_status` stays offline by default. Set `0` to allow a version check at `https://dkmcp.dk/health` or run `dk-mcp update --check` manually. |
 
 ---
 
