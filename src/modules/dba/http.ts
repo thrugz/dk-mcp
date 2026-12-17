@@ -192,7 +192,8 @@ export class Http {
           break;
         }
         res = hopRes!;
-        if (res.ok) return await res.text();
+        if (res.status === 200) return await res.text();
+        if (res.ok) throw new DbaError('DBA did not return a complete response.', res.status);
       } catch (e) {
         if (e instanceof DbaError) throw e;
         if (attempt < 2) {

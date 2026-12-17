@@ -1,6 +1,7 @@
 /** Parse a DBA listing page (/recommerce/forsale/item/<id>). */
 
 import * as cheerio from 'cheerio';
+import { z } from 'zod';
 import { danishStampToDisplay, formatPrice } from './format.js';
 import { DbaError, Http } from './http.js';
 
@@ -40,12 +41,55 @@ export async function getItem(http: Http, idOrUrl: string): Promise<Item> {
   return parseItem(html, id);
 }
 
-interface JsonLdProduct {
-  '@type'?: string;
-  name?: string;
-  description?: string;
-  itemCondition?: string;
-  offers?: { price?: string | number; priceCurrency?: string; availability?: string };
+const product = z.object({
+  '@type': z.literal('Product'),
+  name: z.string().trim().min(1),
+  description: z.string().optional(),
+  offers: z.object({
+    price: z.union([z.number().nonnegative(), z.string().regex(/^\d+(?:\.\d{1,2})?$/)]).optional(),
+    priceCurrency: z.literal('DKK').optional(),
+    availability: z.string().optional(),
+    url: z.string().optional(),
+  }).optional(),
+});
+
+function listingId(value: unknown): string | undefined {
+  return typeof value === 'string'
+    ? value.match(/^(?:https:\/\/(?:www\.)?dba\.dk)?\/recommerce\/forsale\/item\/(\d+)\/?(?:[?#].*)?$/)?.[1]
+    : undefined;
+}
+
+function readProduct($: cheerio.CheerioAPI, id: string) {
+  const identities: (string | undefined)[] = [];
+  $('link[rel="canonical"]').each((_, el) => { identities.push(listingId($(el).attr('href'))); });
+  const products: Record<string, unknown>[] = [];
+  $('script[type="application/ld+json"]').each((_, el) => {
+    try {
+      const data = JSON.parse($(el).text());
+      const rows = Array.isArray(data) ? data : Array.isArray(data?.['@graph']) ? data['@graph'] : [data];
+      for (const row of rows) if (row?.['@type'] === 'Product') products.push(row);
+    } catch {
+      // Unrelated metadata can be malformed.
+    }
+  });
+
+  const row = products[0];
+  const parsed = product.safeParse(row);
+  if (!row || products.length !== 1 || !parsed.success || row.error || row.errors || row.partial) {
+    throw new DbaError('Cannot verify a single complete DBA listing.');
+  }
+  for (const url of [row.url, parsed.data.offers?.url]) {
+    if (url != null) identities.push(listingId(url));
+  }
+  for (const value of [row.sku, row.productID, row.productId, row['@id']]) {
+    if (value == null) continue;
+    identities.push(typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))
+      ? String(value) : listingId(value));
+  }
+  if (!identities.length || identities.some(value => value !== id)) {
+    throw new DbaError('The DBA listing could not be matched to the requested ID.');
+  }
+  return parsed.data;
 }
 
 export function parseItem(html: string, id: string): Item {
@@ -53,21 +97,10 @@ export function parseItem(html: string, id: string): Item {
   const flat = html.replace(/<template\b[^>]*>/gi, '').replace(/<\/template>/gi, '');
   const $ = cheerio.load(flat);
 
-  let ld: JsonLdProduct | undefined;
-  $('script[type="application/ld+json"]').each((_, el) => {
-    try {
-      const j = JSON.parse($(el).text()) as JsonLdProduct;
-      if (j['@type'] === 'Product') ld = j;
-    } catch {
-      /* ignore broken JSON-LD */
-    }
-  });
-
+  const ld = readProduct($, id);
   const main = $('main').first();
-  if (!ld && main.length === 0) throw new DbaError(`Listing ${id} could not be read (page layout changed?).`);
-
   const h1 = main.find('[data-testid="object-title"], h1').first();
-  const title = h1.text().trim() || ld?.name?.trim() || '(no title)';
+  const title = ld.name;
   const amountRaw = ld?.offers?.price;
   const priceAmount = amountRaw !== undefined && amountRaw !== '' ? Number(amountRaw) : undefined;
   const priceBox = h1.next();
