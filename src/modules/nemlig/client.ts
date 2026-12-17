@@ -73,65 +73,50 @@ export class NemligClient {
     return new NemligClient(user, pass);
   }
 
+  private stopped = false;
+
   private async req(
     urlOrPath: string,
     init: { method?: string; headers?: Record<string, string>; json?: unknown } = {},
   ): Promise<{ status: number; json: unknown; headers: Headers }> {
-    let url = urlOrPath.startsWith('http') ? urlOrPath : `${BASE}${urlOrPath}`;
-    let method = init.method ?? 'GET';
-    let body: string | undefined;
-    const baseHeaders: Record<string, string> = { ...HEADERS, ...init.headers };
-    if (init.json !== undefined) {
-      baseHeaders['Content-Type'] = 'application/json';
-      body = JSON.stringify(init.json);
-    }
+    if (this.stopped) throw new NemligError('Session stopped. Check the basket in the app before starting a new session.');
+    const url = urlOrPath.startsWith('http') ? urlOrPath : `${BASE}${urlOrPath}`;
+    const edit = urlOrPath === '/webapi/basket/AddToBasket';
+    const headers: Record<string, string> = { ...HEADERS, ...init.headers };
+    if (init.json !== undefined) headers['Content-Type'] = 'application/json';
 
-    for (let hop = 0; hop < 6; hop++) {
+    try {
       const cookie = await this.cookies.getCookieString(url);
-      const headers: Record<string, string> = { ...baseHeaders };
       if (cookie) headers.cookie = cookie;
-
+      if (this.stopped) throw new NemligError('Session stopped. Check the basket in the app.');
+      // Login and basket requests must never be resubmitted to a redirect target.
       const res = await this.fetchImpl(url, {
-        method,
+        method: init.method ?? 'GET',
         headers,
-        body,
-        redirect: 'manual',
+        body: init.json === undefined ? undefined : JSON.stringify(init.json),
+        redirect: 'error',
         signal: AbortSignal.timeout(25_000),
       });
-      const sc = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-      for (const line of sc) {
-        await this.cookies.setCookie(line, url).catch(() => undefined);
-      }
-
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location');
+      if (res.redirected || (res.status >= 300 && res.status < 400) || res.status === 206 ||
+          (edit && res.status !== 200)) {
         await res.body?.cancel().catch(() => undefined);
-        if (!loc) break;
-        const nextUrl = new URL(loc, url);
-        if (nextUrl.protocol !== 'https:' || !/(^|\.)nemlig\.(com|it)$/i.test(nextUrl.hostname)) {
-          throw new NemligError(`Blocked unexpected redirect to ${nextUrl.hostname}`);
-        }
-        url = nextUrl.href;
-        if (res.status !== 307 && res.status !== 308) {
-          method = 'GET';
-          body = undefined;
-          delete baseHeaders['Content-Type'];
-        }
-        continue;
+        throw new NemligError(`Unexpected HTTP ${res.status}. Check the basket in the app. Do not retry.`);
       }
-
+      for (const line of res.headers.getSetCookie()) await this.cookies.setCookie(line, url);
       const text = await res.text();
-      let parsed: unknown = null;
-      if (text) {
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          if (res.status < 400) throw new NemligError(`${urlOrPath}: response was not JSON`);
-        }
+      const json = text && res.ok ? JSON.parse(text) : null;
+      if (edit && (!json || typeof json !== 'object' || Array.isArray(json) ||
+          json.Success === false || json.success === false || json.Error || json.error ||
+          json.Errors?.length || json.errors?.length || json.IsPartial)) {
+        throw new NemligError('Unverified change. Check the basket in the app. Do not retry.');
       }
-      return { status: res.status, json: parsed, headers: res.headers };
+      if (this.stopped) throw new NemligError('Session stopped. Check the basket in the app.');
+      return { status: res.status, json, headers: res.headers };
+    } catch (error) {
+      this.stopped = true;
+      if (error instanceof NemligError) throw error;
+      throw new NemligError('Request interrupted. Check the basket in the app. Do not retry.');
     }
-    throw new NemligError(`${urlOrPath}: too many redirects`);
   }
 
   private async login(): Promise<void> {
