@@ -105,7 +105,15 @@ export function registerNemligWriteTools(server: McpServer, getClient: () => Nem
       const client = getClient();
       const basket = await client.basket();
       const lines = basket.lines.map((l) => [l.productId, l.quantity]);
-      const key = JSON.stringify([action, lines]);
+      // Identical products and counts can belong to a different basket.
+      const raw = basket.raw;
+      const basketId = raw.BasketId ?? raw.basketId;
+      if (('BasketId' in raw && 'basketId' in raw) ||
+          !(typeof basketId === 'string' ? basketId.trim() && !/^0+$/.test(basketId.trim())
+            : typeof basketId === 'number' && Number.isSafeInteger(basketId) && basketId > 0)) {
+        return fail('Cannot verify Nemlig basket identity. Check the basket in the app.');
+      }
+      const key = JSON.stringify([action, basketId, lines]);
       if (!request.confirm) {
         if (action.kind === 'clear' && !lines.length) return ok('Your Nemlig basket is already empty.');
         const id = randomUUID();

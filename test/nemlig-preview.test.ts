@@ -9,8 +9,8 @@ import { registerNemligWriteTools } from '../src/modules/nemlig/tools.js';
 async function setup() {
   const server = new McpServer({ name: 'test', version: '1' });
   const grocery = new NemligClient('test', 'test', async () => { throw new Error('No network'); });
-  const state = { lines: [{ productId: 7, name: 'Milk', quantity: 2 }], writes: 0 };
-  grocery.basket = async () => ({ lines: state.lines, raw: {} });
+  const state = { raw: { BasketId: 'original' } as Record<string, unknown>, lines: [{ productId: 7, name: 'Milk', quantity: 2 }], writes: 0 };
+  grocery.basket = async () => ({ lines: state.lines, raw: state.raw });
   grocery.add = async () => { state.writes++; return 3; };
   grocery.setQuantity = async () => { state.writes++; };
   grocery.clear = async () => { state.writes++; return 1; };
@@ -59,5 +59,33 @@ test('changed arguments, a changed basket or a stale preview stop the edit', asy
   const stale = await call('nemlig_clear');
   t.mock.timers.tick(300_001);
   assert.ok((await call('nemlig_clear', { confirm: true, previewId: stale.previewId })).error);
+  assert.equal(state.writes, 0);
+});
+
+test('the same lines in a different or unidentifiable basket cannot consume approval', async t => {
+  const { state, call, close } = await setup();
+  t.after(close);
+  for (const replacement of [{ BasketId: 'other' }, {}, { BasketId: 'original', basketId: 'other' }]) {
+    state.raw = { BasketId: 'original' };
+    const preview = await call('nemlig_add', { productId: 7 });
+    assert.ok(preview.previewId);
+    state.raw = replacement;
+    const args = { productId: 7, confirm: true, previewId: preview.previewId };
+    assert.ok((await call('nemlig_add', args)).error);
+    state.raw = { BasketId: 'original' };
+    assert.ok((await call('nemlig_add', args)).error);
+    assert.equal(state.writes, 0);
+  }
+});
+
+test('a preview needs a stable basket ID, never a generic object ID', async t => {
+  const { state, call, close } = await setup();
+  t.after(close);
+  for (const raw of [{}, { Id: 31 }, { BasketId: '  ' }, { basketId: 0 }, { BasketId: {} }]) {
+    state.raw = raw;
+    assert.ok((await call('nemlig_add', { productId: 7 })).error);
+  }
+  state.raw = { basketId: 91 };
+  assert.ok((await call('nemlig_add', { productId: 7 })).previewId);
   assert.equal(state.writes, 0);
 });
