@@ -72,6 +72,18 @@ export interface ComparableFilter {
   dropAccessories?: boolean;
 }
 
+// Keep unit suffixes (44mm), but do not match a size or model inside a longer number.
+function containsTerm(title: string, term: string): boolean {
+  let at = title.indexOf(term);
+  while (at !== -1) {
+    const longerLeft = /^\d/.test(term) && /\d/.test(title[at - 1] ?? '');
+    const longerRight = /\d$/.test(term) && /\d/.test(title[at + term.length] ?? '');
+    if (!longerLeft && !longerRight) return true;
+    at = title.indexOf(term, at + 1);
+  }
+  return false;
+}
+
 /** Keep listings that are the same kind of item: every mustContain term in the title, no excluded word. */
 export function filterComparable<T extends { title: string }>(listings: T[], f: ComparableFilter): { kept: T[]; dropped: number } {
   const must = (f.mustContain ?? []).map(norm).filter(Boolean);
@@ -84,7 +96,7 @@ export function filterComparable<T extends { title: string }>(listings: T[], f: 
   const kept = listings.filter((l) => {
     const t = norm(l.title);
     const w = words(l.title);
-    if (must.some((m) => (m.includes(' ') ? !t.includes(m) : !w.includes(m) && !t.includes(m)))) return false;
+    if (must.some((m) => !containsTerm(t, m))) return false;
     for (const x of excl) if (x.includes(' ') ? t.includes(x) : w.includes(x)) return false;
     return true;
   });
