@@ -47,6 +47,7 @@ export function registerDkTools(
   skippedPersonal: ReadonlySet<string> = new Set(),
   controller?: LocalModuleController,
 ): void {
+  const checkUpdates = env.DK_NO_UPDATE_CHECK === '0' && env.NODE_ENV !== 'test';
   server.registerTool(
     'dk_status',
     {
@@ -54,12 +55,12 @@ export function registerDkTools(
       description:
         'Overview of which Danish services are enabled in DK-MCP (all 40 modules + optional local experimental Facebook Marketplace), which personal accounts have credentials configured locally (unconfigured personal tools are auto-skipped to save AI context tokens), and which have write tools enabled.',
       inputSchema: {},
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: checkUpdates },
     },
     async () => {
       try {
         const lines: string[] = [`DK-MCP v${VERSION} status (100% local personal credentials):`, ''];
-        const latest = await checkLatestPublicVersion(env).catch(() => undefined);
+        const latest = checkUpdates ? await checkLatestPublicVersion(env).catch(() => undefined) : undefined;
         if (latest && compareSemver(latest, VERSION) > 0) {
           lines.push(`Update available: v${latest} (run \`dk-mcp update\` in your terminal to update).`, '');
         }
@@ -68,6 +69,15 @@ export function registerDkTools(
           const skipped = skippedPersonal.has(svc);
           const write = on && !skipped && isWriteEnabled(svc, env);
           let auth = 'public (no login needed)';
+          // Avoid opening stores for modules whose status row has no account details.
+          const isHybrid = svc === 'dba' || svc === 'theta';
+          if (!on && (!skipped || isHybrid)) {
+            const state = svc === 'facebook'
+              ? 'disabled (opt-in: DK_ENABLE_FACEBOOK=1 or DK_SERVICES=all,facebook)'
+              : 'disabled';
+            lines.push(`- ${svc}: ${state}`);
+            continue;
+          }
           if (svc === 'dba') {
             const s = await loadDbaSession().catch(() => undefined);
             auth = s
@@ -78,7 +88,7 @@ export function registerDkTools(
           } else if (svc === 'theta') {
             const t = await loadThetaSession(env).catch(() => undefined);
             auth = t
-              ? `session saved (${t.userName || t.email || 'encrypted locally'})`
+              ? 'session saved (encrypted locally)'
               : skipped
                 ? 'public search/groups/events active; personal feed/DMs auto-skipped until login (`dk-mcp login theta`)'
                 : 'public active; not logged in locally (run `dk-mcp login theta`)';
@@ -91,22 +101,22 @@ export function registerDkTools(
           } else if (svc === 'tradera') {
             const has = isTraderaConfigured(env);
             auth = has
-              ? `read-only REST API v4 configured (App ID ${env.TRADERA_APP_ID})`
+              ? 'read-only REST API v4 configured'
               : 'not configured (free key at https://api.tradera.com/ -> set TRADERA_APP_ID + TRADERA_APP_KEY)';
           } else if (svc === 'bank') {
             const v = await loadBankVault().catch(() => ({ v: 1 as const, sessions: [] }));
             auth = v.sessions.length
-              ? `read-only PSD2 connected (${v.sessions.map((s) => s.bankName).join(', ')})`
+              ? 'read-only PSD2 connected'
               : 'not connected (run `dk-mcp ui` to connect via Enable Banking)';
           } else if (svc === 'aula') {
             const t = await loadAulaTokens().catch(() => undefined);
             auth = t ? 'MitID tokens saved (encrypted locally)' : 'not logged in (run `dk-mcp login aula`)';
           } else if (svc === 'holdsport') {
             const has = Boolean((env.HOLDSPORT_USER || env.HOLDSPORT_USERNAME) && env.HOLDSPORT_PASSWORD);
-            auth = has ? `configured (${env.HOLDSPORT_USER || env.HOLDSPORT_USERNAME})` : 'not configured (set HOLDSPORT_USER + HOLDSPORT_PASSWORD)';
+            auth = has ? 'configured' : 'not configured (set HOLDSPORT_USER + HOLDSPORT_PASSWORD)';
           } else if (svc === 'nemlig') {
             const has = Boolean((env.NEMLIG_USERNAME || env.NEMLIG_USER) && env.NEMLIG_PASSWORD);
-            auth = has ? `configured (${env.NEMLIG_USERNAME || env.NEMLIG_USER})` : 'not configured (set NEMLIG_USERNAME + NEMLIG_PASSWORD)';
+            auth = has ? 'configured' : 'not configured (set NEMLIG_USERNAME + NEMLIG_PASSWORD)';
           } else if (svc === 'facebook') {
             const prof = await getFbProfileInfo(env).catch(() => undefined);
             const browser = (() => {
@@ -120,17 +130,8 @@ export function registerDkTools(
               ? `Full mode · local browser profile saved (${browser ? browser.split(/[\\/]/).pop() : 'playwright chromium'})`
               : `Lookup mode · logged-out (${browser ? browser.split(/[\\/]/).pop() : 'playwright chromium'}; run \`dk-mcp login facebook\` for Full mode)`;
           }
-          const isHybrid = svc === 'dba' || svc === 'theta';
-          const state = !on
-            ? skipped && !isHybrid
-              ? 'auto-skipped (connect to load tools)'
-              : svc === 'facebook'
-                ? 'disabled (opt-in: DK_ENABLE_FACEBOOK=1 or DK_SERVICES=all,facebook)'
-                : 'disabled'
-            : skipped && !isHybrid
-              ? 'auto-skipped (connect to load tools)'
-              : 'ENABLED';
-          lines.push(`- ${svc}: ${state}${on || skipped ? ` | write: ${write ? 'ON' : 'off'} | ${auth}` : ''}`);
+          const state = skipped && !isHybrid ? 'auto-skipped (connect to load tools)' : 'ENABLED';
+          lines.push(`- ${svc}: ${state} | write: ${write ? 'ON' : 'off'} | ${auth}`);
         }
         if (skippedPersonal.size > 0) {
           lines.push(
