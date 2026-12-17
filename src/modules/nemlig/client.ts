@@ -56,6 +56,13 @@ export class NemligClient {
   private searchParams: Record<string, string> | undefined;
   private paramsAt = 0;
   private cookies = new CookieJar();
+  private authenticating?: Promise<void>;
+  private account?: string;
+  private expired = false;
+
+  get connected(): boolean {
+    return !!this.account && !this.expired;
+  }
 
   constructor(
     private readonly username: string,
@@ -150,6 +157,32 @@ export class NemligClient {
     }
     if (!xsrf) throw new NemligError('login: no anti-forgery token');
 
+    const bearer = await this.token(xsrf);
+    const loginRes = await this.req('/webapi/login', {
+      method: 'POST',
+      headers: { 'X-XSRF-TOKEN': xsrf, Authorization: `Bearer ${bearer}` },
+      // Match the web client's first login. Never retry with the existing-product check off.
+      json: {
+        username: this.username, password: this.password, AppInstalled: false,
+        CheckForExistingProducts: true, DoMerge: true, SaveExistingBasket: false,
+      },
+    });
+    if (loginRes.status >= 400) throw new NemligError(`login: HTTP ${loginRes.status}`);
+    const result = loginRes.json as Record<string, unknown> | null;
+    if (result?.IsLoggedIn !== true || result.MergeSuccessful !== true ||
+        [result.isLoggedIn, result.mergeSuccessful, result.Success, result.success].some(v => v !== undefined && v !== true) ||
+        [result.RequiresMerge, result.requiresMerge, result.MergeRequired, result.mergeRequired,
+          result.ShowMergeDialog, result.showMergeDialog, result.IsPartial, result.isPartial]
+          .some(v => v !== undefined && v !== false) || result.Error || result.error ||
+        [result.Errors, result.errors].some(v => v != null && (!Array.isArray(v) || v.length > 0))) {
+      throw new NemligError('Nemlig login did not confirm the basket merge. Check the basket in the app.');
+    }
+    this.xsrf = xsrf;
+    // The pre-login token belongs to the previous (anonymous) session.
+    await this.acceptToken(await this.token(xsrf), result);
+  }
+
+  private async token(xsrf: string): Promise<string> {
     const tok = await this.req('/webapi/Token', { headers: { 'X-XSRF-TOKEN': xsrf } });
     if (tok.status >= 400) throw new NemligError(`bearer token: HTTP ${tok.status}`);
     let bearer = '';
@@ -159,29 +192,61 @@ export class NemligClient {
       bearer = String(obj.access_token || obj.token || '');
     }
     if (!bearer) throw new NemligError('login: no bearer token');
+    return bearer;
+  }
 
-    const loginRes = await this.req('/webapi/login', {
-      method: 'POST',
-      headers: { 'X-XSRF-TOKEN': xsrf, Authorization: `Bearer ${bearer}` },
-      json: { Username: this.username, Password: this.password },
+  private async verifyAccount(bearer: string, login?: Record<string, unknown>): Promise<void> {
+    // The token endpoint can also issue a guest token. Check the cookie session before using it.
+    const user = await this.req('/webapi/User/GetCurrentUser', {
+      headers: { 'X-XSRF-TOKEN': this.xsrf, Authorization: `Bearer ${bearer}` },
     });
-    if (loginRes.json && typeof loginRes.json === 'object') {
-      const obj = loginRes.json as Record<string, unknown>;
-      if (obj.IsLoggedIn === false || loginRes.status >= 400) {
-        const msg = obj.ErrorMessage || obj.Message;
-        if (msg) throw new NemligError(`login refused: ${String(msg)}`);
-      }
+    const info = user.json as Record<string, unknown> | null;
+    const id = info?.DebitorId;
+    const account = typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id;
+    if (user.status !== 200 || typeof account !== 'number' || !Number.isSafeInteger(account) || account <= 0 ||
+        info?.IsLoggedIn === false || info?.isLoggedIn === false ||
+        [this.account, info?.debitorId, login?.DebitorId, login?.debitorId]
+          .some(v => v !== undefined && String(v) !== String(account))) {
+      throw new NemligError('Nemlig session missing or changed. Check the account in the app.');
     }
-    if (loginRes.status >= 400) throw new NemligError(`login: HTTP ${loginRes.status}`);
+    this.account = String(account);
+  }
+
+  private async acceptToken(bearer: string, login?: Record<string, unknown>): Promise<void> {
+    await this.verifyAccount(bearer, login);
     this.bearer = bearer;
-    this.xsrf = xsrf;
     this.authAt = Date.now();
   }
 
+  async connect(): Promise<void> {
+    if (this.expired) throw new NemligError('Nemlig session expired. Start a new session with nemlig_login.');
+    if (this.authenticating) return this.authenticating;
+    if (this.connected && Date.now() - this.authAt <= TOKEN_TTL_MS) return;
+    // One cookie jar, one in-flight login or renewal. A short-lived bearer is not a new login.
+    const operation = this.connected ? this.token(this.xsrf).then((token) => this.acceptToken(token)) : this.login();
+    this.authenticating = operation.catch((error) => {
+      this.expired = true;
+      throw error;
+    }).finally(() => { this.authenticating = undefined; });
+    return this.authenticating;
+  }
+
+  private checking?: Promise<void>;
+
   private async authHeaders(): Promise<Record<string, string>> {
-    if (!this.bearer || Date.now() - this.authAt > TOKEN_TTL_MS) {
-      await this.login();
+    // A cookie session may change before its bearer expires. Coalesce simultaneous checks.
+    if (!this.connected || this.authenticating || Date.now() - this.authAt > TOKEN_TTL_MS) {
+      await this.connect();
+    } else {
+      this.checking ??= this.verifyAccount(this.bearer)
+        .catch(() => {
+          this.expired = true;
+          throw new NemligError('Cannot verify the Nemlig session. Check the account in the app.');
+        })
+        .finally(() => { this.checking = undefined; });
+      await this.checking;
     }
+    if (this.expired) throw new NemligError('Nemlig session expired.');
     return {
       Authorization: `Bearer ${this.bearer}`,
       'X-XSRF-TOKEN': this.xsrf,
@@ -195,10 +260,10 @@ export class NemligClient {
   ): Promise<{ status: number; json: unknown; headers: Headers }> {
     const res = await this.req(urlOrPath, { ...init, headers: { ...(await this.authHeaders()), ...init.headers } });
     if (res.status === 401) {
-      this.bearer = '';
-      this.authAt = 0;
-      return this.req(urlOrPath, { ...init, headers: { ...(await this.authHeaders()), ...init.headers } });
+      this.expired = true;
+      throw new NemligError('Nemlig session expired (HTTP 401). Check the basket before starting a new session.');
     }
+    if (this.expired) throw new NemligError('Nemlig session expired during the request.');
     return res;
   }
 

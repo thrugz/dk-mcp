@@ -53,7 +53,7 @@ Connect your AI assistant to the Danish services you actually use every week, wi
 | **`bank`** | Read-only Danish/EU banking via **Enable Banking (PSD2)**: connected accounts & status, live balances, transactions, Danish spending breakdown & recurring subscription detection | — | Read-only (4 tools) |
 | **`aula`** | Danish school & daycare (MitID without browser): today's digest, merged weekplans (EasyIQ, Meebook, Min Uddannelse), calendar, invitations, messages & threads, posts & notifications, sick/pickup | — | Full (14 tools) |
 | **`holdsport`** | Danish sports clubs: teams, activities, RSVPs (Tilmeld / Afmeld), message center & team chat (never marks read) | — | Full (6 tools) |
-| **`nemlig`** | Nemlig.com grocery search (with organic filter) & basket management — checkout always stays with you on nemlig.com | — | Full (5 tools) |
+| **`nemlig`** | Nemlig.com grocery search (with organic filter) & basket management — checkout always stays with you on nemlig.com | — | Full (6 tools) |
 | **`facebook`** *(experimental, opt-in)* | **Facebook Marketplace (100% local browser)**: *Lookup mode* (zero login) search & full listing details + *Full mode* (`dk-mcp login facebook`) own ads, assisted visible-browser ad drafting (stops before Publish), mark sold/available & Marketplace-only inbox (personal chats excluded) | — | Opt-in local (6 read + 3 write tools) |
 
 Plus cross-service **`dk_status`**, live mid-session **`dk_modules`** toggle (`notifications/tools/list_changed`), and the **`dk_week_overview`** prompt!
@@ -134,6 +134,8 @@ node dist/index.js status
 ```
 
 For **Holdsport** and **Nemlig**, add `HOLDSPORT_USER` / `HOLDSPORT_PASSWORD` and/or `NEMLIG_USERNAME` / `NEMLIG_PASSWORD` to `mcpServers.dk.env` in `claude_desktop_config.json` (or your Claude Code env).
+
+**Nemlig session change:** Call `nemlig_login` without arguments and show the preview. Signing in may merge baskets. Only call it with `confirm=true` after approval. Search and basket tools no longer sign in for you. The local process reuses the session and renews the bearer without resubmitting credentials. If the session expires or the merge is not confirmed, check your basket in the app before connecting again. Login does not enable basket writes.
 
 ### Claude Code
 

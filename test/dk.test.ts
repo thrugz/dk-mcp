@@ -259,11 +259,12 @@ test('cvr renderCompany includes reklamebeskyttelse and owners', () => {
   assert.match(out, /Novo Holdings A\/S/);
 });
 
-test('nemlig client performs 3-step login, searches, and detects organic products', async () => {
+test('nemlig client logs in, searches, and detects organic products', async () => {
   const fetchImpl = (async (url: string) => {
+    if (url.endsWith('/webapi/User/GetCurrentUser')) return Response.json({ DebitorId: 7 });
     if (url.endsWith('/webapi/AntiForgery')) return new Response(JSON.stringify({ Value: 'xsrf1' }), { status: 200 });
     if (url.endsWith('/webapi/Token')) return new Response(JSON.stringify({ access_token: 'tok1' }), { status: 200 });
-    if (url.endsWith('/webapi/login')) return new Response(JSON.stringify({ IsLoggedIn: true }), { status: 200 });
+    if (url.endsWith('/webapi/login')) return Response.json({ IsLoggedIn: true, MergeSuccessful: true });
     if (url.endsWith('/webapi/v2/AppSettings/Website')) {
       return new Response(JSON.stringify({ CombinedProductsAndSitecoreTimestamp: 'ts1' }), { status: 200 });
     }

@@ -8,13 +8,50 @@ import { NemligClient } from './client.js';
 
 export function registerNemligTools(
   server: McpServer,
-  opts: { writeEnabled: boolean; clientFactory?: () => NemligClient },
+  opts: { writeEnabled: boolean; allowLocalLogin?: boolean; clientFactory?: () => NemligClient },
 ): void {
   let cached: NemligClient | undefined;
   const getClient = () => {
-    if (!cached) cached = opts.clientFactory ? opts.clientFactory() : NemligClient.fromEnv();
+    if (opts.allowLocalLogin === false) throw new Error('Local Nemlig login is disabled.');
+    if (!cached?.connected) throw new Error('No active Nemlig session. Ask before connecting with nemlig_login.');
     return cached;
   };
+
+  // Even the first login can affect a shared basket. A read must never initiate it.
+  if (opts.allowLocalLogin !== false) {
+    let connecting = false;
+    let previewUntil = 0;
+    server.registerTool(
+      'nemlig_login',
+      {
+        title: 'Connect to Nemlig.com',
+        description: 'Preview first. Login may merge baskets. Only confirm after explicit user approval.',
+        inputSchema: { confirm: z.boolean().optional() },
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      },
+      async ({ confirm }) => {
+        if (cached?.connected) return ok('Already connected to Nemlig.');
+        if (connecting) return fail('A Nemlig login is already in progress.');
+        if (!confirm) {
+          previewUntil = Date.now() + 300_000;
+          return ok('PREVIEW: Signing in may merge your Nemlig basket. Ask the user before calling with confirm=true.');
+        }
+        if (Date.now() >= previewUntil) return fail('Preview nemlig_login first, then ask for approval.');
+        previewUntil = 0;
+        connecting = true;
+        try {
+          const client = opts.clientFactory ? opts.clientFactory() : NemligClient.fromEnv();
+          await client.connect();
+          cached = client;
+          return ok('Connected to Nemlig. Check the basket before editing it.');
+        } catch (e) {
+          return fail(e);
+        } finally {
+          connecting = false;
+        }
+      },
+    );
+  }
 
   server.registerTool(
     'nemlig_search',
