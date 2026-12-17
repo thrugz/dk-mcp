@@ -44,3 +44,21 @@ test('only a valid empty result is a search miss', async () => {
     await assert.rejects(fixture(body).client.search('test'), /search/i);
   }
 });
+
+test('nested errors and partial product lists cannot look like empty search results', async () => {
+  for (const body of [
+    { errors: ['incomplete'], searchResult: { items: [] } },
+    { searchResult: { items: [], isPartial: true } },
+    { searchResult: { items: [], success: false } },
+    { searchResult: { items: [], errors: ['unavailable'] } },
+    { searchResult: { items: [null] } },
+  ]) await assert.rejects(fixture(body).client.search('test'), /search/i);
+  assert.deepEqual(await fixture({ searchResult: { items: [], errors: [] } }).client.search('test'), []);
+});
+
+test('reject invalid or ambiguous øre before dividing by 100', async () => {
+  for (const fields of [{ price: -1 }, { price: 9.95 }, { price: '995' }, { pricePerUnit: { value: 9.95 } }]) {
+    const row = { type: 'product', product: { id: 7, title: 'Milk', unitOfMeasure: 'L', ...fields } };
+    await assert.rejects(fixture({ searchResult: { items: [row] } }).client.search('test'), /search/i);
+  }
+});

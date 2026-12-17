@@ -202,14 +202,22 @@ export class NemligClient {
   async search(query: string, limit = 10): Promise<NemligProduct[]> {
     const qs = new URLSearchParams({ query, take: String(limit), skip: '0' });
     const res = await this.authReq(`${SEARCH}?${qs}`);
-    if (res.status >= 400) throw new NemligError(`search: HTTP ${res.status}`);
-    const data = res.json as { searchResult?: { items?: unknown } } | null;
+    if (res.status !== 200) throw new NemligError(`search: HTTP ${res.status}`);
+    const data = res.json as (Record<string, unknown> & { searchResult?: Record<string, unknown> }) | null;
     const items = data?.searchResult?.items;
+    for (const result of [data, data?.searchResult]) {
+      if (!result || result.error || result.Error || result.isPartial || result.IsPartial ||
+          result.success === false || result.Success === false ||
+          [result.errors, result.Errors].some(v => v != null && (!Array.isArray(v) || v.length > 0))) {
+        throw new NemligError('Incomplete Nemlig search response.');
+      }
+    }
     if (!Array.isArray(items)) throw new NemligError('Unexpected Nemlig search response.');
 
     const products: NemligProduct[] = [];
     for (const item of items) {
-      if (item?.type !== 'product') continue; // Results can include banners.
+      if (item?.type === 'banner') continue;
+      if (item?.type !== 'product') throw new NemligError('Unexpected item in Nemlig search results.');
       const p = item.product as Record<string, unknown> | undefined;
       const id = typeof p?.id === 'string' && /^\d+$/.test(p.id) ? Number(p.id) : p?.id;
       if (!p || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || typeof p.title !== 'string' || !p.title.trim()) {
@@ -220,6 +228,9 @@ export class NemligClient {
       const name = [p.title, p.description].filter(Boolean).join(' / ');
       // Product BFF amounts are in øre, unlike the old search gateway's DKK values.
       const unit = (p.pricePerUnit as { value?: unknown } | null)?.value;
+      if ([p.price, unit].some(v => v != null && (!Number.isSafeInteger(v) || Number(v) < 0))) {
+        throw new NemligError('Invalid øre amount in Nemlig search results.');
+      }
       products.push({
         id, name, labels,
         price: typeof p.price === 'number' && Number.isFinite(p.price) ? p.price / 100 : null,
