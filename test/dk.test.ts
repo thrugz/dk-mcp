@@ -259,24 +259,19 @@ test('cvr renderCompany includes reklamebeskyttelse and owners', () => {
   assert.match(out, /Novo Holdings A\/S/);
 });
 
-test('nemlig client performs 3-step login, searches, and detects organic products', async () => {
+test('nemlig client logs in, searches, and detects organic products', async () => {
   const fetchImpl = (async (url: string) => {
+    if (url.endsWith('/webapi/User/GetCurrentUser')) return Response.json({ DebitorId: 7 });
     if (url.endsWith('/webapi/AntiForgery')) return new Response(JSON.stringify({ Value: 'xsrf1' }), { status: 200 });
     if (url.endsWith('/webapi/Token')) return new Response(JSON.stringify({ access_token: 'tok1' }), { status: 200 });
-    if (url.endsWith('/webapi/login')) return new Response(JSON.stringify({ IsLoggedIn: true }), { status: 200 });
+    if (url.endsWith('/webapi/login')) return Response.json({ IsLoggedIn: true, MergeSuccessful: true });
     if (url.endsWith('/webapi/v2/AppSettings/Website')) {
-      return new Response(JSON.stringify({ CombinedProductsAndSitecoreTimestamp: 'ts1' }), { status: 200 });
+      throw new Error('Product search should not need legacy page settings');
     }
-    if (url.endsWith('/?GetAsJson=1')) {
-      return new Response(JSON.stringify({ Settings: { TimeslotUtc: '2026121208-60', DeliveryZoneId: '1' } }), { status: 200 });
-    }
-    if (url.includes('/searchgateway/api/search')) {
-      return new Response(
-        JSON.stringify({
-          Products: { Products: [{ Id: 42, Name: 'Øko Letmælk', Price: 14.95, UnitPrice: '14,95 kr/L', Labels: [{ Name: 'Økologisk' }] }] },
-        }),
-        { status: 200 },
-      );
+    if (url.includes('/productbff/api/v2/web/search/products')) {
+      return Response.json({ searchResult: { items: [{ type: 'product', product: {
+        id: '42', title: 'Øko Letmælk', price: 1495, certificates: [{ type: 'dkOrganic', text: 'Økologisk' }],
+      } }] } });
     }
     return new Response('{}', { status: 404 });
   }) as unknown as typeof fetch;
@@ -967,8 +962,8 @@ test('landing page renders server-side live carousel snapshot for crawlers and l
     if (url.includes('api.etilbudsavis.dk/v2/offers/search')) {
       return new Response(
         JSON.stringify([
-          { id: '1', heading: 'Merrild kaffe', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } },
-          { id: '2', heading: 'Lavazza Oro', pricing: { price: 44 }, dealer: { name: 'REMA 1000' } },
+          { id: '1', heading: 'Merrild kaffe', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } },
+          { id: '2', heading: 'Lavazza Oro', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 44 }, dealer: { name: 'REMA 1000' } },
         ]),
         { status: 200 },
       );
@@ -1029,7 +1024,7 @@ test('TilbudClient caches weekly offer and catalog queries politely', async () =
   const mockFetch = (async () => {
     fetches++;
     return new Response(
-      JSON.stringify([{ id: '1', heading: 'Merrild kaffe', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } }]),
+      JSON.stringify([{ id: '1', heading: 'Merrild kaffe', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } }]),
       { status: 200 },
     );
   }) as unknown as typeof fetch;

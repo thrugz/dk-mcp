@@ -5,7 +5,7 @@
  * Zero API key, zero login.
  */
 
-import { copenhagenYmd } from '../../core/format.js';
+import { copenhagenYmd, COPENHAGEN_TZ } from '../../core/format.js';
 
 const BASE = 'https://api.etilbudsavis.dk/v2';
 const UA = 'dk-mcp/0.2 (+https://dkmcp.dk)';
@@ -88,16 +88,46 @@ export interface TilbudCatalog {
 
 export function resolveDkCity(city?: string): { lat: number; lng: number; label: string } {
   const key = (city ?? 'København').trim().toLowerCase();
-  return DK_CITIES[key] ?? DK_CITIES.københavn!;
+  if (!Object.hasOwn(DK_CITIES, key)) throw new Error('Unsupported city. Specify a known Danish city.');
+  return DK_CITIES[key]!;
 }
 
-export function formatShortDate(iso?: string): string {
-  if (!iso) return '?';
-  const parsed = Date.parse(iso);
-  if (Number.isFinite(parsed)) {
-    return copenhagenYmd(new Date(parsed));
-  }
-  return iso.slice(0, 10);
+// Dates are whole Danish trading days. Timestamps are instants with an exclusive end.
+const wallClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: COPENHAGEN_TZ, dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+});
+function instant(value: string, end = false): number {
+  const iso = value.replace(/^(\d{2})[./](\d{2})[./](\d{4})$/, '$3-$2-$1');
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(\.\d{1,7})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(iso);
+  if (!match) return NaN;
+  const [, day, hour, minute, second, fraction, zone] = match;
+  const date = new Date(day! + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return NaN;
+  if (!hour && end) date.setUTCDate(date.getUTCDate() + 1);
+  const local = date.toISOString().slice(0, 10) + 'T' +
+    [hour ?? '00', minute ?? '00', second ?? '00'].join(':') + (fraction ?? '');
+  if (zone) return Date.parse(local + zone);
+  // Try both Copenhagen offsets. Reject ambiguous and nonexistent local clock times.
+  const possible = ['+01:00', '+02:00'].map(offset => Date.parse(local + offset))
+    .filter(ms => wallClock.format(ms).replace(' ', 'T') === local.slice(0, 19));
+  return possible.length === 1 ? possible[0]! : NaN;
+}
+
+export function formatShortDate(iso?: string, end = false): string {
+  const parsed = instant(iso?.trim() ?? '', end) - (end ? 1 : 0);
+  return Number.isFinite(parsed) ? copenhagenYmd(new Date(parsed)) : '?';
+}
+
+function activeRows<T extends TilbudOffer | TilbudCatalog>(rows: T[]): T[] {
+  if (!Array.isArray(rows)) throw new Error('Unexpected weekly flyer response.');
+  const now = Date.now();
+  return rows.filter(row => {
+    const start = instant(row?.run_from ?? '');
+    const end = instant(row?.run_till ?? '', true);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+      throw new Error('Cannot verify weekly flyer dates. Check the store flyer.');
+    return start <= now && now < end;
+  });
 }
 
 export class TilbudClient {
@@ -144,7 +174,8 @@ export class TilbudClient {
       limit: String(fetchLimit),
     });
     const cacheKey = `offers:${qs.toString()}`;
-    let offers = this.getCached<TilbudOffer[]>(cacheKey);
+    const cached = this.getCached<TilbudOffer[]>(cacheKey);
+    let offers = cached;
     if (!offers) {
       const res = await this.fetchImpl(`${BASE}/offers/search?${qs}`, {
         headers: { 'user-agent': UA, accept: 'application/json' },
@@ -152,12 +183,12 @@ export class TilbudClient {
       });
       if (!res.ok) throw new Error(`eTilbudsavis answered HTTP ${res.status}`);
       offers = (await res.json()) as TilbudOffer[];
-      this.setCached(cacheKey, offers);
     }
-    let filtered = offers;
+    let filtered = activeRows(offers);
+    if (!cached) this.setCached(cacheKey, offers);
     if (opts.store?.trim()) {
       const needle = opts.store.trim().toLowerCase();
-      filtered = offers.filter((o) => (o.dealer?.name ?? '').toLowerCase().includes(needle));
+      filtered = filtered.filter((o) => (o.dealer?.name ?? '').toLowerCase().includes(needle));
     }
     return { cityLabel: loc.label, offers: filtered.slice(0, opts.limit ?? 12) };
   }
@@ -178,7 +209,8 @@ export class TilbudClient {
       limit: String(fetchLimit),
     });
     const cacheKey = `catalogs:${qs.toString()}`;
-    let catalogs = this.getCached<TilbudCatalog[]>(cacheKey);
+    const cached = this.getCached<TilbudCatalog[]>(cacheKey);
+    let catalogs = cached;
     if (!catalogs) {
       const res = await this.fetchImpl(`${BASE}/catalogs?${qs}`, {
         headers: { 'user-agent': UA, accept: 'application/json' },
@@ -186,12 +218,12 @@ export class TilbudClient {
       });
       if (!res.ok) throw new Error(`eTilbudsavis catalogs answered HTTP ${res.status}`);
       catalogs = (await res.json()) as TilbudCatalog[];
-      this.setCached(cacheKey, catalogs);
     }
-    let filtered = catalogs;
+    let filtered = activeRows(catalogs);
+    if (!cached) this.setCached(cacheKey, catalogs);
     if (opts.store?.trim()) {
       const needle = opts.store.trim().toLowerCase();
-      filtered = catalogs.filter((c) => (c.branding?.name ?? c.dealer?.name ?? '').toLowerCase().includes(needle));
+      filtered = filtered.filter((c) => (c.branding?.name ?? c.dealer?.name ?? '').toLowerCase().includes(needle));
     }
     return { cityLabel: loc.label, catalogs: filtered.slice(0, opts.limit ?? 15) };
   }
