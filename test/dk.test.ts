@@ -967,8 +967,8 @@ test('landing page renders server-side live carousel snapshot for crawlers and l
     if (url.includes('api.etilbudsavis.dk/v2/offers/search')) {
       return new Response(
         JSON.stringify([
-          { id: '1', heading: 'Merrild kaffe', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } },
-          { id: '2', heading: 'Lavazza Oro', pricing: { price: 44 }, dealer: { name: 'REMA 1000' } },
+          { id: '1', heading: 'Merrild kaffe', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } },
+          { id: '2', heading: 'Lavazza Oro', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 44 }, dealer: { name: 'REMA 1000' } },
         ]),
         { status: 200 },
       );
@@ -1029,7 +1029,7 @@ test('TilbudClient caches weekly offer and catalog queries politely', async () =
   const mockFetch = (async () => {
     fetches++;
     return new Response(
-      JSON.stringify([{ id: '1', heading: 'Merrild kaffe', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } }]),
+      JSON.stringify([{ id: '1', heading: 'Merrild kaffe', run_from: '2000-01-01', run_till: '2099-12-31', pricing: { price: 35 }, dealer: { name: 'SuperBrugsen' } }]),
       { status: 200 },
     );
   }) as unknown as typeof fetch;

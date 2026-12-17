@@ -25,7 +25,7 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
       try {
         const { cityLabel, offers } = await client.searchOffers(args);
         if (!offers.length) {
-          return ok(`No active Danish weekly deals found for "${args.query}"${args.store ? ` at ${args.store}` : ''} near ${cityLabel}.`);
+          return ok(`No active deals in this sample for "${args.query}"${args.store ? ` at ${args.store}` : ''} near ${cityLabel}.`);
         }
         const lines = offers.map((o) => {
           const price =
@@ -35,7 +35,7 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
           const pre = typeof o.pricing?.pre_price === 'number' ? ` (før ${o.pricing.pre_price.toLocaleString('da-DK')} kr.)` : '';
           const storeName = o.dealer?.name ?? 'Ukendt butik';
           const desc = (o.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-          const dates = `${formatShortDate(o.run_from)} → ${formatShortDate(o.run_till)}`;
+          const dates = `${formatShortDate(o.run_from)} → ${formatShortDate(o.run_till, true)}`;
           return `- **${storeName}**: ${o.heading} — **${price}**${pre} (${dates})${desc ? `\n  ${desc}` : ''}`;
         });
         return ok(`Danske tilbud for "${args.query}" nær ${cityLabel} (${offers.length}):\n\n${lines.join('\n')}`);
@@ -61,7 +61,7 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
     async (args) => {
       try {
         const { cityLabel, catalogs } = await client.listCatalogs(args);
-        if (!catalogs.length) return ok(`No active flyers matched near ${cityLabel}.`);
+        if (!catalogs.length) return ok(`No active flyers in this sample near ${cityLabel}.`);
         const lines = catalogs.map((c) => {
           const name = c.branding?.name ?? c.dealer?.name ?? 'Ukendt butik';
           const counts = [
@@ -70,7 +70,7 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
           ]
             .filter(Boolean)
             .join(', ');
-          return `- **${name}**${c.label ? ` — ${c.label}` : ''} (${formatShortDate(c.run_from)} → ${formatShortDate(c.run_till)})${counts ? ` | ${counts}` : ''}`;
+          return `- **${name}**${c.label ? ` — ${c.label}` : ''} (${formatShortDate(c.run_from)} → ${formatShortDate(c.run_till, true)})${counts ? ` | ${counts}` : ''}`;
         });
         return ok(`Aktive tilbudsaviser nær ${cityLabel} (${catalogs.length}):\n${lines.join('\n')}`);
       } catch (e) {
