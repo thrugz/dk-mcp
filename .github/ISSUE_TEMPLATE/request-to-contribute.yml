@@ -1,0 +1,51 @@
+name: Request to contribute
+description: Introduce yourself before opening a pull request. Every new contributor is approved by hand.
+title: "Contributor request: "
+labels: ["contributor-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for wanting to help with dk-mcp. This project talks to real Danish shops, banks and public services on people's behalf, so I want to know who is changing it before I review code.
+
+        Fill this in and I'll get back to you, usually within a few days. Once you're approved, your GitHub handle goes on the approved list and your pull requests stay open for review.
+
+        Note: this issue is public, so everything you write here, including your LinkedIn link, is visible to anyone.
+  - type: input
+    id: name
+    attributes:
+      label: Full name
+      description: The name on your LinkedIn profile.
+    validations:
+      required: true
+  - type: input
+    id: linkedin
+    attributes:
+      label: LinkedIn profile URL
+      description: "For example https://www.linkedin.com/in/your-name. I check this before approving anyone."
+      placeholder: https://www.linkedin.com/in/
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you want to build or fix?
+      description: Link an issue or an open pull request if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: How do you use dk-mcp, or what made you want to work on this?
+    validations:
+      required: true
+  - type: checkboxes
+    id: agree
+    attributes:
+      label: Ground rules
+      options:
+        - label: I have read CONTRIBUTING.md.
+          required: true
+        - label: I will not test changes against other people's accounts, and only use accounts I own.
+          required: true
