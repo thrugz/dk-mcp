@@ -35,6 +35,7 @@ export interface ManoSpokeOptions {
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   version?: string;
+  canaries?: ManoCanaries;
 }
 
 const DECOY_EXACT = new Set([
@@ -97,14 +98,25 @@ function stripQuery(path: string | null | undefined): string | null {
   return clip(cut === -1 ? path : path.slice(0, cut));
 }
 
-/** Fake but harmless .env body for scanners; obviously-placeholder values, no real canaries. */
-function fakeEnvBody(): string {
+/** Real canarytokens (canarytokens.org AWS key pair + DNS host); alerts reach the Hub via /v1/canary/hook. */
+export interface ManoCanaries {
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
+  dbHost?: string;
+}
+
+function canaryCount(c: ManoCanaries | undefined): number {
+  return [c?.awsAccessKeyId, c?.awsSecretAccessKey, c?.dbHost].filter((v) => Boolean(v?.trim())).length;
+}
+
+/** Fake .env body for scanners. Without canaries it keeps AWS's documented example key (trips nothing). */
+export function fakeEnvBody(c?: ManoCanaries): string {
   return [
     'NODE_ENV=production',
     'APP_URL=https://dkmcp.dk',
-    'DATABASE_URL=postgres://app:changeme@db.internal:5432/app',
-    'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE',
-    'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+    `DATABASE_URL=postgres://app:changeme@${c?.dbHost?.trim() || 'db.internal'}:5432/app`,
+    `AWS_ACCESS_KEY_ID=${c?.awsAccessKeyId?.trim() || 'AKIAIOSFODNN7EXAMPLE'}`,
+    `AWS_SECRET_ACCESS_KEY=${c?.awsSecretAccessKey?.trim() || 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'}`,
     'REDIS_URL=redis://cache.internal:6379',
     'SESSION_SECRET=' + 'x'.repeat(64),
     '',
@@ -119,6 +131,7 @@ export class ManoSpoke {
   private readonly pollIntervalMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly version: string | undefined;
+  private readonly canaries: ManoCanaries | undefined;
 
   private queue: Array<Record<string, unknown>> = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -141,6 +154,7 @@ export class ManoSpoke {
     this.pollIntervalMs = opts.pollIntervalMs ?? 30_000;
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 60_000;
     this.version = opts.version;
+    this.canaries = opts.canaries;
   }
 
   /** Reads Hub switch value; fails open to "armed" when the Hub has never answered. */
@@ -259,7 +273,8 @@ export class ManoSpoke {
           tarpitOpen: this.tarpitOpen,
           tarpitMax: TARPIT_MAX_OPEN,
           droppedEventsCount: this.dropped,
-          placeholderCanaries: true,
+          canaryTokenCount: canaryCount(this.canaries),
+          placeholderCanaries: canaryCount(this.canaries) === 0,
           gitSha: this.version ?? null,
         }),
         signal: AbortSignal.timeout(2_000),
@@ -384,7 +399,7 @@ export class ManoSpoke {
       return false;
     }
     this.tarpitOpen += 1;
-    const buf = Buffer.from(fakeEnvBody(), 'utf8');
+    const buf = Buffer.from(fakeEnvBody(this.canaries), 'utf8');
     let offset = Math.min(buf.length, TARPIT_BURST);
     let closed = false;
     let tick: ReturnType<typeof setInterval> | null = null;
@@ -432,5 +447,15 @@ export function createManoSpokeFromEnv(env: NodeJS.ProcessEnv = process.env, ver
   const token = env.MANO_HUB_TOKEN?.trim() || '';
   if (!hubUrl || !token) return null;
   if (!/^https:\/\//i.test(hubUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(hubUrl)) return null;
-  return new ManoSpoke({ hubUrl, token, host: env.MANO_HOST?.trim() || 'dkmcp.dk', version });
+  return new ManoSpoke({
+    hubUrl,
+    token,
+    host: env.MANO_HOST?.trim() || 'dkmcp.dk',
+    version,
+    canaries: {
+      awsAccessKeyId: env.MANO_CANARY_AWS_ACCESS_KEY_ID?.trim() || undefined,
+      awsSecretAccessKey: env.MANO_CANARY_AWS_SECRET_ACCESS_KEY?.trim() || undefined,
+      dbHost: env.MANO_CANARY_DB_HOST?.trim() || undefined,
+    },
+  });
 }
