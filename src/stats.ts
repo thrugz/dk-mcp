@@ -57,7 +57,7 @@ export type PublicModuleId =
   | 'auktioner'
   | 'affald';
 
-/** Explicit allowlist mapping all 65 public tools to their 34 modules. Arbitrary names are ignored. */
+/** Explicit allowlist mapping all 66 public tools to their 34 modules. Arbitrary names are ignored. */
 export const PUBLIC_TOOL_TO_MODULE: Readonly<Record<string, PublicModuleId>> = Object.freeze({
   dba_search: 'dba',
   dba_get_listing: 'dba',
@@ -102,6 +102,7 @@ export const PUBLIC_TOOL_TO_MODULE: Readonly<Record<string, PublicModuleId>> = O
   priser_search: 'priser',
   priser_offers: 'priser',
   priser_product: 'priser',
+  priser_mobil: 'priser',
   udinaturen_search: 'udinaturen',
   udinaturen_nearby: 'udinaturen',
   arter_observations: 'arter',
