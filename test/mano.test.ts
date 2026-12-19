@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { createManoSpokeFromEnv, ManoSpoke, matchDecoy } from '../src/mano.js';
+import { createManoSpokeFromEnv, fakeEnvBody, ManoSpoke, matchDecoy } from '../src/mano.js';
 import { createPublicHttpApp } from '../src/http-server.js';
 
 function fakeHub() {
@@ -100,4 +100,24 @@ test('mano: decoys switched off fall through to 404', async () => {
     await mano.stop();
     await new Promise<void>((r) => app.close(() => r()));
   }
+});
+
+test('mano: real canarytokens from env replace the placeholders and the heartbeat says so', async () => {
+  assert.match(fakeEnvBody(), /AKIAIOSFODNN7EXAMPLE/);
+  const body = fakeEnvBody({ awsAccessKeyId: 'AKIACANARYTEST000001', awsSecretAccessKey: 's3cr', dbHost: 'x.canarytokens.com' });
+  assert.match(body, /AWS_ACCESS_KEY_ID=AKIACANARYTEST000001/);
+  assert.match(body, /@x\.canarytokens\.com:5432/);
+  assert.doesNotMatch(body, /EXAMPLE/);
+
+  const hub = fakeHub();
+  const spoke = createManoSpokeFromEnv({
+    MANO_HUB_URL: 'https://mano.example', MANO_HUB_TOKEN: 'tok',
+    MANO_CANARY_AWS_ACCESS_KEY_ID: 'AKIACANARYTEST000001', MANO_CANARY_AWS_SECRET_ACCESS_KEY: 's3cr', MANO_CANARY_DB_HOST: 'x.canarytokens.com',
+  });
+  assert.ok(spoke);
+  const s2 = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl, canaries: { awsAccessKeyId: 'A', dbHost: 'h' } });
+  await s2.heartbeat();
+  const beat = hub.calls.find((c) => c.url.endsWith('/v1/heartbeat'))?.body as { placeholderCanaries: boolean; canaryTokenCount: number };
+  assert.equal(beat.placeholderCanaries, false);
+  assert.equal(beat.canaryTokenCount, 2);
 });
