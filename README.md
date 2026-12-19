@@ -4,7 +4,7 @@
 
 Connect your AI assistant to the Danish services you actually use every week, with a strict **privacy-first hybrid architecture**:
 
-- **Try instantly (Hosted Public Read-Only):** Connect `https://dkmcp.dk/mcp/compact` (**2-tool router**, ~430 tokens across all 34 modules — recommended default on `dkmcp.dk`) or `https://dkmcp.dk/mcp` (**34 public Danish modules, 65 direct tools**) in Claude, ChatGPT, Cursor, VS Code, or any MCP client — DBA, **Theta** (`app.theta.dk` public Danish communities, local groups & events), GulogGratis & Bruun Rasmussen auctions, **Danske Priser** (Prisjagt.dk incl. Proshop, Komplett.dk UCP, Elgiganten.dk & Power.dk), Boligsiden (homes, building plots & BBR) + Lejebolig.dk postcode rent medians + live Danish mortgage rates, Motorregister (license plates), Tilbudsaviser & REMA 1000, Retsinformation (Danish laws), Domsdatabasen (court rulings), Statstidende (bankruptcies & notices), EU TED public tenders, **Udinaturen** (1,850+ shelters, campfires & Blue Flag beaches), **Arter.dk & Svampeatlas** (wildlife & mushrooms), **392 Danish harbours**, **Storebælt/Øresund bridges & island ferries**, **FindSmiley** (Fødevarestyrelsen), **Nettarif & Fjernvarmepriser**, **Min.Medicin.dk**, **Bibliotek.dk & eReolen**, **Affald & Genbrug**, Svømmehaller (104+ pools + live SvømKBH hours), Elpriser & CO2, CVR, Adressevælger, DMI weather, Vinterbadning/sea temp, Pollen/AQI/daylight, DR Nyheder, Folketinget, Danmarks Statistik (search + live data), DKK currency, and Danish holidays & week numbers. **Zero login, zero cookies, zero personal data.**
+- **Try instantly (Hosted Public Read-Only):** Connect `https://dkmcp.dk/mcp/compact` (**2-tool router**, ~430 tokens across all 34 modules — recommended default on `dkmcp.dk`) or `https://dkmcp.dk/mcp` (**34 public Danish modules, 66 direct tools**) in Claude, ChatGPT, Cursor, VS Code, or any MCP client — DBA, **Theta** (`app.theta.dk` public Danish communities, local groups & events), GulogGratis & Bruun Rasmussen auctions, **Danske Priser** (Prisjagt.dk incl. Proshop, Komplett.dk UCP, Elgiganten.dk, Power.dk & live Danish mobile operators Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore, OiSTER), Boligsiden (homes, building plots & BBR) + Lejebolig.dk postcode rent medians + live Danish mortgage rates, Motorregister (license plates), Tilbudsaviser & REMA 1000, Retsinformation (Danish laws), Domsdatabasen (court rulings), Statstidende (bankruptcies & notices), EU TED public tenders, **Udinaturen** (1,850+ shelters, campfires & Blue Flag beaches), **Arter.dk & Svampeatlas** (wildlife & mushrooms), **392 Danish harbours**, **Storebælt/Øresund bridges & island ferries**, **FindSmiley** (Fødevarestyrelsen), **Nettarif & Fjernvarmepriser**, **Min.Medicin.dk**, **Bibliotek.dk & eReolen**, **Affald & Genbrug**, Svømmehaller (104+ pools + live SvømKBH hours), Elpriser & CO2, CVR, Adressevælger, DMI weather, Vinterbadning/sea temp, Pollen/AQI/daylight, DR Nyheder, Folketinget, Danmarks Statistik (search + live data), DKK currency, and Danish holidays & week numbers. **Zero login, zero cookies, zero personal data.**
   Use the **interactive module picker on [dkmcp.dk](https://dkmcp.dk/#connect)** to tick just the services you use (it builds a tailored URL with live tool/token budget), or connect one of the **6 lean topic bundles** (`/mcp/everyday`, `/mcp/shopping`, `/mcp/home`, `/mcp/nature`, `/mcp/legal`, `/mcp/civic` — 11–22 tools each) or `?services=elpriser,bolig,cvr,theta`.
 - **Full personal power (100% Local on your machine):** Run the 1-line installer (`curl -fsSL https://dkmcp.dk/install.sh | sh`) to add **Bank (Enable Banking PSD2, read-only)**, **DBA selling & buyer messages**, **Theta personal (home feed, private groups, DMs, RSVPs & posting)**, **Oase (`oase.app` encrypted group chat, feed posts & media via Promise login)**, **Aula (MitID)**, **Holdsport**, and **Nemlig.com** — with all credentials encrypted locally (macOS Keychain / `0600` AES-256-GCM), automatic skipping of unconfigured personal modules, mid-session module toggling via `dk_modules` (`notifications/tools/list_changed`), and human-in-the-loop previews on every write action.
 
@@ -19,7 +19,7 @@ Connect your AI assistant to the Danish services you actually use every week, wi
 | **`oase`** | **Oase (`oase.app`)**: Danish encrypted community spaces (Promise login + per-oase AES-256-GCM KMS keys) — read & decrypt group chat, reply threads, feed posts (`opslag`) & media attachments + preview-gated messaging, posting, reactions, edits & invite joins | — | Full (9 tools) |
 | **`tradera`** | **Tradera.com** (official REST API v4, BYO free key): search Nordic auctions & Buy Now listings, full item details, category search & completed sold-price percentiles (`p25`/`median`/`p75`) with automatic live SEK → DKK conversion | — | Read-only (4 tools) |
 | **`guloggratis`** | Search GulogGratis.dk second-hand listings & full listing details to cross-shop alongside DBA | Full (2 tools) | Full (2 tools) |
-| **`priser`** | **Danske Priser**: live Danish retail & electronics price comparison across **Prisjagt.dk** (100+ shops incl. **Proshop**, CompuMail, Føniks, CDON), **Komplett.dk** (official UCP catalog), **Elgiganten.dk**, and **Power.dk** | Full (3 tools) | Full (3 tools) |
+| **`priser`** | **Danske Priser**: live Danish retail & electronics price comparison across **Prisjagt.dk** (100+ shops incl. **Proshop**, CompuMail, Føniks, CDON), **Komplett.dk** (official UCP catalog), **Elgiganten.dk**, **Power.dk**, plus live Danish mobile-operator phone + plan minimum totals (`priser_mobil` across **Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore & OiSTER**) | Full (4 tools) | Full (4 tools) |
 | **`bolig`** | **Boligsiden.dk, Byggegrunde, BBR, Lejebolig.dk & Realkredit**: search homes & building plots (`helårsgrund`/`fritidsgrund`, `lotAreaMin/Max`), BBR facts, past sales, postcode rent medians & listing details (`kr./m²`), & live Danish mortgage rates (Fastforrentet, F-kort, F3, F5 + monthly payment estimates) | Full (4 tools) | Full (4 tools) |
 | **`bil`** | **Motorregister (DMR)** via license plate (`nummerplade`): vehicle specs, trailer weight, full periodic inspection (`syn`) & odometer history, insurance & debt check | Full (1 tool) | Full (1 tool) |
 | **`tilbud`** | **Tilbudsaviser (eTilbudsavis)**: live weekly supermarket & retail flyers across Netto, Føtex, Bilka, REMA 1000, Lidl, Meny, SuperBrugsen, Kvickly, jem & fix, Bauhaus… | Full (2 tools) | Full (2 tools) |
@@ -68,7 +68,7 @@ Add this Streamable HTTP MCP URL to Claude, ChatGPT, Cursor, VS Code, or any MCP
 https://dkmcp.dk/mcp/compact
 ```
 
-(`https://dkmcp.dk/mcp` exposes all 65 direct tools; `/mcp/compact` gives you all 34 modules in 2 tools / ~430 tokens.)
+(`https://dkmcp.dk/mcp` exposes all 66 direct tools; `/mcp/compact` gives you all 34 modules in 2 tools / ~430 tokens.)
 
 No account, no cookies, no personal data. Try asking:
 - *"Find offentlige Theta-grupper og begivenheder i nærheden af Aarhus."*
@@ -152,12 +152,18 @@ npx @anthropic-ai/mcpb pack
 
 ## Built-in MCP Flows & Portable Agent Skills
 
-`dk-mcp` ships **23 built-in cross-service MCP prompts** directly on the hosted server (`https://dkmcp.dk/mcp`), **4 additional local cross-service prompts** when running locally, and **29 portable `SKILL.md` playbooks** under [`skills/`](skills/) — auto-discovered by web agents at `https://dkmcp.dk/.well-known/agent-skills/index.json` (or copy any folder into `~/.claude/skills/`):
+`dk-mcp` ships **29 built-in cross-service MCP prompts** directly on the hosted server (`https://dkmcp.dk/mcp`), **7 additional local cross-service prompts** (plus `dk_week_overview`) when running locally, and **38 portable `SKILL.md` playbooks** under [`skills/`](skills/) — auto-discovered by web agents at `https://dkmcp.dk/.well-known/agent-skills/index.json` (or copy any folder into `~/.claude/skills/`):
 
 ### Hosted Public Flows (work immediately on `https://dkmcp.dk/mcp`)
 
 | MCP Prompt | Portable Skill | What it chains |
 | --- | --- | --- |
+| `sale_deal_check` | [`skills/udsalgstjek`](skills/udsalgstjek/SKILL.md) | **Udsalgs- & førpristjek**: Post-Christmas, Januarudsalg, Black Week & summer-sale reality check — live retail (`priser_search` / `priser_offers`), mobile operators (`priser_mobil`), DBA/GulogGratis used median, CVR webshop check & ECB DKK conversion |
+| `phone_deal_check` | [`skills/mobiltjek`](skills/mobiltjek/SKILL.md) | **Mobil- & abonnementstjek**: Live 8-operator Danish telco mindstepris (`priser_mobil`) vs. no-plan retail (`priser_search`) + DBA resale/trade-in value for your old phone |
+| `ev_buyer_check` | [`skills/elbilstjek`](skills/elbilstjek/SKILL.md) | **Elbilkøb & ladeøkonomi**: DMR tow weight, syn & debt (`bil_lookup`) + DBA/GulogGratis EV market pricing + live DK1/DK2 overnight charging kr./km incl. DSO Nettarif C |
+| `summerhouse_check` | [`skills/sommerhustjek`](skills/sommerhustjek/SKILL.md) | **Sommerhus- & fritidsgrundstjek**: Boligsiden fritidshus comps + BBR heating/roof + 75 % realkredit + local electric tariffs + coast/harbour proximity + Sommerhusloven |
+| `local_community_pulse` | [`skills/lokaltjek`](skills/lokaltjek/SKILL.md) | **Lokalt fællesskab & events**: Nearby public Danish Theta communities & upcoming events (`theta_groups`, `theta_events`) + DMI weather, holidays, pools & outdoor spots |
+| `winter_swim_check` | [`skills/vinterbadning`](skills/vinterbadning/SKILL.md) | **Vinterbadning & havdyp**: Live Danish sea temperature (`dk_sea_temp`) + wind chill & daylight + nearby harbour saunas (`havne_search`) + warm indoor pool / SvømKBH backup |
 | `home_check` | [`skills/boligtjek`](skills/boligtjek/SKILL.md) | **Boligtjek før køb**: Boligsiden listing + BBR & sale history + DST price index + postcode rent median + live Totalkredit/Nykredit mortgage payment + Retsinformation risk check |
 | `used_car_check` | [`skills/biltjek`](skills/biltjek/SKILL.md) | **Brugtbiltjek**: DBA/GulogGratis listing + DMR Motorregister (`bil_lookup`: syn, km, restgæld, trækvægt) + comparable market pricing |
 | `company_check` | [`skills/virksomhedstjek`](skills/virksomhedstjek/SKILL.md) | **Virksomheds- & håndværkertjek**: CVR status, owners & leadership + official Adressevælger check + red-flag verdict |
@@ -173,7 +179,7 @@ npx @anthropic-ai/mcpb pack
 | `sail_harbour_plan` | [`skills/sejltur`](skills/sejltur/SKILL.md) | **Sejl- & ø-tur**: 392 Danish guest harbours by depth & facilities (`havne_search`) + DMI wind + sea waves + live Storebælt/Øresund bridges & island ferries |
 | `tender_radar` | [`skills/udbudstjek`](skills/udbudstjek/SKILL.md) | **Offentlige udbud & radar**: Active Danish public tenders via EU TED (`udbud_search`) + contracting authority/partner CVR & Statstidende notices |
 | `everyday_dk_helper` | [`skills/hverdagstjek`](skills/hverdagstjek/SKILL.md) | **Hverdags-Danmark**: 10-fraction waste sorting & nearest genbrugsplads (`affald_sort`) + Min.Medicin.dk + Bibliotek.dk/eReolen + Danish holidays/week & DMI weather |
-| `smart_buy_check` | [`skills/koebstjek`](skills/koebstjek/SKILL.md) | **Købstjek (ny vs. brugt vs. lån)**: Live Danish retail (`priser_search` / `priser_offers`) + DBA/GulogGratis used median + Bibliotek.dk/eReolen + ECB DKK currency conversion |
+| `smart_buy_check` | [`skills/koebstjek`](skills/koebstjek/SKILL.md) | **Købstjek (ny vs. mobil m. abn. vs. brugt vs. lån)**: Live Danish retail (`priser_search` / `priser_offers`), live mobile operators (`priser_mobil`), DBA/GulogGratis used median, Bibliotek.dk/eReolen & ECB DKK conversion |
 | `design_auction_hunt` | [`skills/auktionsjagt`](skills/auktionsjagt/SKILL.md) | **Dansk design & auktionsjagt**: Bruun Rasmussen auction lots & estimates (`auktion_search`) vs. DBA & GulogGratis asking prices + ECB currency conversion |
 | `home_energy_audit` | [`skills/energitjek`](skills/energitjek/SKILL.md) | **Fuldt bolig- & energitjek**: BBR heating specs + DK1/DK2 spot prices + local DSO 24h Nettarif C (incl. 17–21 peak) + Forsyningstilsynet district heating benchmark + DMI weather |
 | `moving_home_dk` | [`skills/flyttetjek`](skills/flyttetjek/SKILL.md) | **Flyttetjek til ny adresse**: Adressevælger DAR details (`dk_address_details`) + BBR + local DSO & district heating + nearest Genbrugsplads + pools & Udinaturen |
@@ -186,6 +192,8 @@ npx @anthropic-ai/mcpb pack
 
 | MCP Prompt | Portable Skill | What it chains |
 | --- | --- | --- |
+| `nordic_vintage_hunt` | [`skills/nordisk-fund`](skills/nordisk-fund/SKILL.md) | **Nordisk design- & vintagejagt**: Swedish Tradera sold prices & live auctions (`tradera_sold_prices` / `tradera_search`, SEK → DKK) vs. Danish DBA, GulogGratis & Bruun Rasmussen |
+| `community_and_group_digest` | [`skills/gruppebrief`](skills/gruppebrief/SKILL.md) | **Oase- & Theta-gruppeoverblik**: Calm read-only digest of encrypted Oase spaces + Theta groups, posts & events with DMI weather & holidays |
 | `family_dinner_shop` | [`skills/madplan-indkoeb`](skills/madplan-indkoeb/SKILL.md) | **Familie-madplan & Nemlig-kurv**: Aula & Holdsport busy nights + Tilbudsaviser + REMA 1000 + Nemlig.com basket staging (checkout stays on nemlig.com) |
 | `budget_audit` | [`skills/oekonomitjek`](skills/oekonomitjek/SKILL.md) | **Økonomi- & rentetjek**: Enable Banking PSD2 balances, spending & subscriptions + DST CPI inflation + live DKK mortgage & district heating benchmarks |
 | `kids_week_prep` | [`skills/boerneuge`](skills/boerneuge/SKILL.md) | **Børneuge & pakkeliste**: Aula school/daycare calendar & messages + Holdsport practices & RSVPs + Danish holidays/week + DMI rain/wind/pollen gear checklist |
@@ -209,12 +217,12 @@ Or directly with Node:
 node dist/index.js serve-http --port 3000
 ```
 
-- `POST /mcp` — Stateless Streamable HTTP MCP (34 public zero-PII modules, 65 tools, 23 cross-service workflow prompts)
-- `POST /mcp/compact` (or `/mcp?mode=compact`) — Context-polite **2-tool router** (`dk_find_tool` + `dk_call`, ~430 tokens upfront) with on-demand discovery across all 65 public tools
+- `POST /mcp` — Stateless Streamable HTTP MCP (34 public zero-PII modules, 66 tools, 29 cross-service workflow prompts)
+- `POST /mcp/compact` (or `/mcp?mode=compact`) — Context-polite **2-tool router** (`dk_find_tool` + `dk_call`, ~430 tokens upfront) with on-demand discovery across all 66 public tools
 - `POST /mcp/everyday`, `/mcp/shopping`, `/mcp/home`, `/mcp/nature`, `/mcp/legal`, `/mcp/civic` (or `?bundle=…`, `?services=elpriser,bolig,cvr,theta`) — Curated lean topic bundles (11–22 tools each, covering all 34 modules) and custom module filtering
 - `GET /mcp/server-card`, `/.well-known/mcp.json`, `/.well-known/mcp/server-card.json` — MCP Server Card metadata (`DK-MCP`)
 - `GET /.well-known/ai-catalog.json`, `/.well-known/ard.json`, `/.well-known/api-catalog` — Domain AI Catalog & RFC 9727 Linkset API Catalog
-- `GET /.well-known/agent-skills/index.json` & `/.well-known/agent-skills/<name>/SKILL.md` — Agent Skills Discovery with SHA-256 digests (all 30 portable playbooks)
+- `GET /.well-known/agent-skills/index.json` & `/.well-known/agent-skills/<name>/SKILL.md` — Agent Skills Discovery with SHA-256 digests (all 38 portable playbooks)
 - `GET /llms.txt`, `/llms-full.txt`, `/index.md`, `/robots.txt`, `/sitemap.xml` — Machine-readable agent docs & crawler metadata
 - `GET /` — Content-negotiated landing page: bilingual EN/DA HTML (with interactive module URL builder, Schema.org JSON-LD, `hreflang`, and WebMCP), `Accept: text/markdown` for agents, or JSON discovery including `tools` and `prompts`
 - `GET /status.json` — Cached automated live verification snapshot across all 34 public Danish sources, split by reliability tier (**24 official open APIs** + **10 commercial sites**)

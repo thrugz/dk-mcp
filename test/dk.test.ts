@@ -86,6 +86,24 @@ import {
   PriserClient,
   stripHtml,
 } from '../src/modules/priser/client.js';
+import {
+  extractStorageLabel,
+  MobilPriserClient,
+  parseCallMeCatalog,
+  parseCallMePdp,
+  parseCbbCatalog,
+  parseDkkAmount,
+  parseNorlysCatalog,
+  parseNorlysPdp,
+  parseOisterCatalog,
+  parseTelenorCatalog,
+  parseTelenorPdp,
+  parseTelmoreCatalog,
+  parseTreCatalog,
+  parseYouSeeCatalog,
+  resolveOperatorUrl,
+  scoreDeviceMatch,
+} from '../src/modules/priser/mobil.js';
 import { registerPriserTools } from '../src/modules/priser/tools.js';
 import { decodeNuxtData, parseSvoemKbhHours } from '../src/modules/svoemmehal/client.js';
 import { registerValutaTools, ValutaClient } from '../src/modules/valuta/tools.js';
@@ -105,6 +123,7 @@ import { UdbudClient } from '../src/modules/udbud/client.js';
 import { UdinaturenClient } from '../src/modules/udinaturen/client.js';
 import { buildServerEntry, mergeDesktopConfig } from '../src/setup.js';
 import { DenmarkPulseService, PUBLIC_TOOL_TO_MODULE, PublicStatsStore } from '../src/stats.js';
+import { getCopenhagenMmDd, isDateInSeasonWindow, pickSeasonalFlows, WORKFLOW_SEASONS } from '../src/ui/flow-seasons.js';
 import { renderLandingHtml } from '../src/ui/landing.js';
 import { createLocalSetupApp } from '../src/ui/local-setup.js';
 
@@ -365,7 +384,7 @@ test('local setup UI serves Skarnlabs dashboard and status JSON on loopback', as
   }
 });
 
-test('public HTTP server exposes all 65 zero-PII Danish tools and blocks personal tools', async () => {
+test('public HTTP server exposes all 66 zero-PII Danish tools and blocks personal tools', async () => {
   const rl = new RateLimiter(1, 1000);
   assert.equal(rl.allow('1.1.1.1', 100), true);
   assert.equal(rl.allow('1.1.1.1', 200), false);
@@ -600,10 +619,10 @@ test('public HTTP server exposes all 65 zero-PII Danish tools and blocks persona
     assert.equal(discovery.serverCardEndpoint, '/mcp/server-card');
     assert.equal(discovery.statusEndpoint, '/status.json');
     assert.equal(discovery.statsEndpoint, '/stats');
-    assert.equal(discovery.tools.length, 65);
+    assert.equal(discovery.tools.length, 66);
     assert.equal(discovery.compactEndpoint, '/mcp/compact');
     assert.deepEqual(discovery.bundles, Object.keys(PUBLIC_BUNDLES));
-    assert.equal(discovery.prompts.length, 24);
+    assert.equal(discovery.prompts.length, 30);
     for (const expectedPrompt of [
       'home_check',
       'used_car_check',
@@ -621,11 +640,25 @@ test('public HTTP server exposes all 65 zero-PII Danish tools and blocks persona
       'political_fact_brief',
       'road_and_island_trip',
       'foraging_and_wildlife',
+      'sale_deal_check',
+      'phone_deal_check',
+      'ev_buyer_check',
+      'summerhouse_check',
+      'local_community_pulse',
+      'winter_swim_check',
       'sell_item',
     ]) {
       assert.ok(discovery.prompts.includes(expectedPrompt), `missing public prompt ${expectedPrompt}`);
     }
-    for (const localOnly of ['family_dinner_shop', 'budget_audit', 'kids_week_prep', 'declutter_and_sell', 'crosslist_and_sync']) {
+    for (const localOnly of [
+      'family_dinner_shop',
+      'budget_audit',
+      'kids_week_prep',
+      'declutter_and_sell',
+      'crosslist_and_sync',
+      'nordic_vintage_hunt',
+      'community_and_group_digest',
+    ]) {
       assert.ok(!discovery.prompts.includes(localOnly), `public discovery must not include local prompt ${localOnly}`);
     }
 
@@ -738,7 +771,7 @@ test('public HTTP server exposes all 65 zero-PII Danish tools and blocks persona
     for (const expected of discovery.prompts) {
       assert.match(promptsBody, new RegExp(`"${expected}"`), `missing public prompt ${expected}`);
     }
-    assert.doesNotMatch(promptsBody, /family_dinner_shop|budget_audit|kids_week_prep|declutter_and_sell|crosslist_and_sync/);
+    assert.doesNotMatch(promptsBody, /family_dinner_shop|budget_audit|kids_week_prep|declutter_and_sell|crosslist_and_sync|nordic_vintage_hunt|community_and_group_digest/);
 
     // Verify background hydration header is NOT counted, while /install.sh IS counted
     const bgRes = await fetch(`${base}/mcp`, {
@@ -763,9 +796,9 @@ test('public HTTP server exposes all 65 zero-PII Danish tools and blocks persona
 
 test('health probes cover all 34 public modules with valid registered tools and StatusMonitor caches snapshots', async () => {
   const publicTools = new Set(await listPublicToolNames());
-  assert.equal(publicTools.size, 65);
+  assert.equal(publicTools.size, 66);
   const publicPrompts = await listPublicPromptNames();
-  assert.equal(publicPrompts.length, 24);
+  assert.equal(publicPrompts.length, 30);
   assert.equal(PUBLIC_PROBES.length, 34);
   assert.equal(PUBLIC_PROBES.filter((p) => p.tier === 'official').length, 24);
   assert.equal(PUBLIC_PROBES.filter((p) => p.tier === 'commercial').length, 10);
@@ -1239,7 +1272,7 @@ test('BoligClient parses postcode rental medians and fetches live mortgage rates
   assert.equal(est.totalWithExpenseNetDkk, est.netMonthlyDkk + 3500);
 });
 
-test('all 30 portable SKILL.md files exist with valid YAML frontmatter', () => {
+test('all 38 portable SKILL.md files exist with valid YAML frontmatter', () => {
   const slugs = [
     'boligtjek',
     'biltjek',
@@ -1264,6 +1297,14 @@ test('all 30 portable SKILL.md files exist with valid YAML frontmatter', () => {
     'politikbrief',
     'koeretur',
     'naturjagt',
+    'udsalgstjek',
+    'mobiltjek',
+    'elbilstjek',
+    'sommerhustjek',
+    'lokaltjek',
+    'vinterbadning',
+    'nordisk-fund',
+    'gruppebrief',
     'madplan-indkoeb',
     'oekonomitjek',
     'boerneuge',
@@ -1344,7 +1385,7 @@ test('web agent discovery endpoints, Markdown negotiation, Agent Skills SHA-256 
     const skillsIdx = (await skillsIdxRes.json()) as {
       skills: { name: string; type: string; url: string; digest: string; description: string }[];
     };
-    assert.equal(skillsIdx.skills.length, 30, 'should publish all 30 bundled skills');
+    assert.equal(skillsIdx.skills.length, 38, 'should publish all 38 bundled skills');
     for (const s of skillsIdx.skills) {
       assert.equal(s.type, 'skill-md');
       assert.match(s.url, /^https:\/\/dkmcp\.dk\/\.well-known\/agent-skills\/[a-z0-9-]+\/SKILL\.md$/);
@@ -1373,7 +1414,7 @@ test('web agent discovery endpoints, Markdown negotiation, Agent Skills SHA-256 
     const llmsFullRes = await fetch(`${base}/llms-full.txt`);
     assert.equal(llmsFullRes.status, 200);
     const llmsFullText = await llmsFullRes.text();
-    assert.match(llmsFullText, /All Public Tools \(65 tools/);
+    assert.match(llmsFullText, /All Public Tools \(66 tools/);
     assert.match(llmsFullText, /`elpriser_today`/);
     assert.match(llmsFullText, /`bolig_mortgage_rates`/);
     assert.match(llmsFullText, /`priser_search`/);
@@ -2577,9 +2618,9 @@ test('context-polite tool budget: every public module stays <= 4 tools, heavy mo
     }
   }
 
-  // 1. Public server tool budget: 65 tools across 34 modules, strictly <= 4 per module
+  // 1. Public server tool budget: 66 tools across 34 modules, strictly <= 4 per module
   const pubTools = await listFromServer(createPublicServer());
-  assert.equal(pubTools.length, 65);
+  assert.equal(pubTools.length, 66);
   const perMod = new Map<string, number>();
   for (const t of pubTools) {
     const mod = PUBLIC_TOOL_TO_MODULE[t.name];
@@ -2614,8 +2655,8 @@ test('context-polite tool budget: every public module stays <= 4 tools, heavy mo
     const leanTools = await listFromServer(createServer({ env: emptyEnv }));
     assert.equal(
       leanTools.length,
-      67,
-      `expected 65 public + dk_status + dk_modules = 67 tools when unconfigured, got ${leanTools.length}`,
+      68,
+      `expected 66 public + dk_status + dk_modules = 68 tools when unconfigured, got ${leanTools.length}`,
     );
     const leanNames = new Set(leanTools.map((t) => t.name));
     assert.ok(leanNames.has('dk_status'));
@@ -2851,7 +2892,7 @@ test('public HTTP URL filtering, 6 topic bundles covering all 34 modules, compac
     assert.match(enHtml, /id="modeCompactTip"/);
     assert.match(enHtml, /id="modeDirectTip"/);
     assert.match(enHtml, /id="modeCompactCount">2 tools</);
-    assert.match(enHtml, /id="modeDirectCount">65 tools</);
+    assert.match(enHtml, /id="modeDirectCount">66 tools</);
     assert.doesNotMatch(enHtml, /id="wizHeavyNudge"/);
     assert.doesNotMatch(enHtml, /Compact \(2t\)/);
     assert.match(enHtml, /id="wizConnectTip"/);
@@ -2889,7 +2930,9 @@ test('public HTTP URL filtering, 6 topic bundles covering all 34 modules, compac
     assert.doesNotMatch(enHtml, /data-i18n="pubSub"/);
     assert.doesNotMatch(enHtml, /Starter packs/);
     assert.match(enHtml, /data-i18n="techBudgetNote"/);
-    assert.match(enHtml, /Context-polite by design: public \/mcp exposes 65 tools across 34 modules/);
+    assert.match(enHtml, /Context-polite by design: public \/mcp exposes 66 tools across 34 modules/);
+    assert.match(enHtml, /Danish mobile operators in DKK/);
+    assert.match(enHtml, /priser_mobil/);
     assert.match(enHtml, /\/mcp\/nature/);
     assert.match(enHtml, /\/mcp\/legal/);
     // All 34 separate public MCP modules rendered once inside #wizModGrid
@@ -2910,7 +2953,7 @@ test('public HTTP URL filtering, 6 topic bundles covering all 34 modules, compac
     assert.match(daHtml, /data-i18n="wizCompactTitle">Kompakt</);
     assert.match(daHtml, /data-i18n="wizCustomTitle">Tilpas</);
     assert.match(daHtml, /id="modeCompactCount">2 værktøjer</);
-    assert.match(daHtml, /id="modeDirectCount">65 værktøjer</);
+    assert.match(daHtml, /id="modeDirectCount">66 værktøjer</);
     assert.doesNotMatch(daHtml, /Kompakt \(2v\)/);
     assert.doesNotMatch(daHtml, /id="wizHeavyNudge"/);
     assert.match(daHtml, /~14,6K tok/);
@@ -2925,7 +2968,8 @@ test('public HTTP URL filtering, 6 topic bundles covering all 34 modules, compac
     assert.match(daHtml, /data-bundle-preset="home"[^>]*>Bolig</);
     assert.doesNotMatch(daHtml, /Startpakker/);
     assert.doesNotMatch(daHtml, /data-i18n="pubSub"/);
-    assert.match(daHtml, /Høflig mod din AI’s kontekst: offentlig \/mcp rummer 65 værktøjer på tværs af 34 moduler/);
+    assert.match(daHtml, /Høflig mod din AI’s kontekst: offentlig \/mcp rummer 66 værktøjer på tværs af 34 moduler/);
+    assert.match(daHtml, /danske teleselskaber i DKK/);
     assert.match(daHtml, /DK_MODE=compact/);
   } finally {
     await new Promise<void>((resolve) => app.close(() => resolve()));
@@ -3062,7 +3106,7 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
   await Promise.all([pubServer.connect(pubServerTx), pubClient.connect(pubClientTx)]);
   try {
     const pubPrompts = (await pubClient.listPrompts()).prompts.map((p) => p.name);
-    assert.equal(pubPrompts.length, 24);
+    assert.equal(pubPrompts.length, 30);
     const pubCases: [string, Record<string, string>, RegExp][] = [
       ['smart_buy_check', { item: 'Sony WH-1000XM5', foreignPrice: '€289' }, /priser_search.*priser_offers.*dba_price_check.*bibliotek_search.*dk_currency_convert/s],
       ['design_auction_hunt', { query: 'Wegner Y-stol', currency: 'EUR' }, /auktion_search.*dba_price_check.*dk_currency_convert/s],
@@ -3072,6 +3116,12 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
       ['political_fact_brief', { topic: 'boligskat', politician: 'Mette Frederiksen' }, /dk_news.*ft_search_cases.*ft_search_politicians.*dst_search_tables/s],
       ['road_and_island_trip', { destination: 'Samsø', fromArea: 'DK2' }, /broer_status.*dk_holidays.*dk_weather.*elpriser_today.*smiley_search/s],
       ['foraging_and_wildlife', { speciesOrArea: 'kantarel', place: 'Silkeborg' }, /arter_species.*arter_observations.*udinaturen_nearby.*dk_weather/s],
+      ['sale_deal_check', { item: 'LG C5 65 OLED', advertisedPrice: '9.999 kr.', store: 'Elgiganten' }, /priser_search.*priser_offers.*priser_mobil.*dba_price_check.*cvr_search/s],
+      ['phone_deal_check', { model: 'iPhone Duo 256 GB', currentPhone: 'iPhone 15 Pro 256 GB' }, /priser_mobil.*priser_search.*dba_price_check/s],
+      ['ev_buyer_check', { plateOrListing: 'AB12345', cityOrArea: '2300 København S' }, /bil_lookup.*dba_price_check.*elpriser_today.*nettarif_lookup/s],
+      ['summerhouse_check', { addressOrArea: 'Tisvildeleje' }, /bolig_bbr.*bolig_search.*bolig_mortgage_rates.*nettarif_lookup.*dk_sea_temp.*love_search/s],
+      ['local_community_pulse', { place: 'Aarhus' }, /dk_address_search.*theta_groups.*theta_events.*dk_weather.*svoemmehal_search/s],
+      ['winter_swim_check', { spot: 'Amager Strand' }, /dk_sea_temp.*dk_weather.*dk_pollen_aqi.*havne_search.*svoemmehal_search/s],
     ];
     for (const [name, args, pattern] of pubCases) {
       const res = await pubClient.getPrompt({ name, arguments: args });
@@ -3089,7 +3139,18 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
   await Promise.all([localServer.connect(locServerTx), locClient.connect(locClientTx)]);
   try {
     const locPrompts = (await locClient.listPrompts()).prompts.map((p) => p.name);
-    for (const expected of ['family_dinner_shop', 'budget_audit', 'kids_week_prep', 'declutter_and_sell', 'crosslist_and_sync', 'smart_buy_check']) {
+    for (const expected of [
+      'family_dinner_shop',
+      'budget_audit',
+      'kids_week_prep',
+      'declutter_and_sell',
+      'crosslist_and_sync',
+      'nordic_vintage_hunt',
+      'community_and_group_digest',
+      'smart_buy_check',
+      'sale_deal_check',
+      'phone_deal_check',
+    ]) {
       assert.ok(locPrompts.includes(expected), `missing local prompt ${expected}`);
     }
     const kidsRes = await locClient.getPrompt({ name: 'kids_week_prep', arguments: { place: 'Aarhus' } });
@@ -3108,12 +3169,26 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
     assert.match(crossText, /Sælg på tværs.*Vinted.*Facebook Marketplace.*dba_my_ads.*dba_ad_action/s);
     assert.match(crossText, /Focus on Mode B/);
 
-    const enLanding = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en' });
+    const nordicRes = await locClient.getPrompt({ name: 'nordic_vintage_hunt', arguments: { query: 'PH 5 lampe' } });
+    const nordicText = nordicRes.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    assert.match(nordicText, /tradera_sold_prices.*tradera_search.*dba_price_check.*auktion_search/s);
+
+    const groupRes = await locClient.getPrompt({ name: 'community_and_group_digest', arguments: { place: 'Odense' } });
+    const groupText = groupRes.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    assert.match(groupText, /oase_list_spaces.*oase_list_posts.*theta_feed.*dk_holidays.*dk_weather/s);
+
+    const enLanding = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en', now: new Date('2026-12-19T12:00:00Z') });
     assert.match(enLanding, /crosslist_and_sync/);
     assert.match(enLanding, /Cross-list &amp; sync sold items|Cross-list & sync sold items/);
-    const daLanding = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da' });
+    for (const key of ['sale_deal_check', 'phone_deal_check', 'ev_buyer_check', 'summerhouse_check', 'local_community_pulse', 'winter_swim_check', 'nordic_vintage_hunt', 'community_and_group_digest']) {
+      assert.ok(enLanding.includes(key), `missing ${key} in EN landing HTML`);
+    }
+    const daLanding = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da', now: new Date('2026-12-19T12:00:00Z') });
     assert.match(daLanding, /crosslist_and_sync/);
     assert.match(daLanding, /Sælg på tværs &amp; fjern solgte|Sælg på tværs & fjern solgte/);
+    for (const key of ['sale_deal_check', 'phone_deal_check', 'ev_buyer_check', 'summerhouse_check', 'local_community_pulse', 'winter_swim_check', 'nordic_vintage_hunt', 'community_and_group_digest']) {
+      assert.ok(daLanding.includes(key), `missing ${key} in DA landing HTML`);
+    }
   } finally {
     await locClient.close();
     await localServer.close();
@@ -4062,5 +4137,361 @@ test('tradera module enforces URL/SSRF guards, auto-skips when unconfigured, con
   assert.ok(daHtml.includes('data-service="tradera"') && daHtml.includes('Nordiske auktioner, Køb Nu & solgte priser i DKK'));
   assert.ok(daHtml.includes('data-service="facebook"') && daHtml.includes('Lokal browsersøgning, annoncekladder'));
 });
+
+test('priser_mobil helpers parse DKK, storage, SSRF-safe URLs, and strict model-tier matching', () => {
+  assert.equal(parseDkkAmount('16.742 kr.'), 16742);
+  assert.equal(parseDkkAmount('17.999,-'), 17999);
+  assert.equal(parseDkkAmount('-2.300,-'), -2300);
+  assert.equal(parseDkkAmount('199,50 kr./md.'), 199.5);
+  assert.equal(parseDkkAmount('ingen pris'), undefined);
+
+  assert.equal(extractStorageLabel('Apple iPhone Duo 256GB Star White'), '256 GB');
+  assert.equal(extractStorageLabel('iPhone 18 Pro 1 TB'), '1 TB');
+  assert.equal(extractStorageLabel('Google Pixel 11'), undefined);
+
+  // SSRF protection: only same-origin HTTPS links allowed
+  assert.equal(resolveOperatorUrl('https://www.callme.dk', '/shop/apple/iphone-duo/'), 'https://www.callme.dk/shop/apple/iphone-duo/');
+  assert.equal(resolveOperatorUrl('https://www.callme.dk', 'https://evil.example/shop/apple/'), undefined);
+  assert.equal(resolveOperatorUrl('https://www.callme.dk', 'http://www.callme.dk/shop/apple/'), undefined);
+
+  // Strict model-tier matching: never cross-match S26+ / Pro XL / accessories when base model is requested
+  assert.ok(scoreDeviceMatch('Samsung Galaxy S26', 'Samsung Galaxy S26 256GB Black') > 0);
+  assert.equal(scoreDeviceMatch('Samsung Galaxy S26', 'Samsung Galaxy S26+ 256GB White'), 0);
+  assert.equal(scoreDeviceMatch('Samsung Galaxy S26', 'Samsung Galaxy S26 Plus 256GB White'), 0);
+  assert.equal(scoreDeviceMatch('Samsung Galaxy S26', 'Samsung Galaxy S26 Ultra 256GB'), 0);
+  assert.ok(scoreDeviceMatch('Pixel 11 Pro', 'Google Pixel 11 Pro 256GB') > 0);
+  assert.equal(scoreDeviceMatch('Pixel 11 Pro', 'Google Pixel 11 Pro XL 256GB'), 0);
+  assert.equal(scoreDeviceMatch('iPhone Duo', 'Apple AirPods 5 med abonnement'), 0);
+  assert.ok(
+    scoreDeviceMatch('iPhone Duo 256 GB', 'Apple iPhone Duo 256GB Star White') >
+      scoreDeviceMatch('iPhone Duo 256 GB', 'Apple iPhone Duo 512GB Star White'),
+  );
+});
+
+test('priser_mobil parses all 8 Danish operators, compares against standalone retail, and handles partial failures', async () => {
+  const callmeCatalog = `<p><a href="/shop/apple/apple-mobiler/apple-iphone-duo/">Apple iPhone Duo</a></p>`;
+  const callmeDef = JSON.stringify({
+    displayName: 'Apple iPhone Duo 256GB Star White',
+    hasBindingPeriod: true,
+    inventoryStatus: { name: 'Varen er på lager' },
+    price: {
+      detailed: {
+        details: {
+          rows: [
+            [{ property: 'Apple iPhone Duo 256GB Star White betal her og nu', value: '16.099 kr.' }],
+            [{ property: 'Abonnement (6 x 99 kr.)', value: '594 kr.' }],
+            [{ property: 'Oprettelse', value: '0 kr.' }, { property: 'Levering til posthus/pakkeshop', value: '49 kr.' }],
+          ],
+          total: { property: 'Mindstepris', value: '16.742 kr.' },
+        },
+      },
+    },
+    subscriptions: [
+      {
+        name: 'EU Fri tale + 200 GB - 6 mdr. til 99 kr./md herefter 149 kr./md.',
+        bindingPeriod: 6,
+        hasBindingPeriod: true,
+        price: { originalPrice: { value: 149 }, productBasePrice: { value: 99 }, minimumPrice: { value: 16742 } },
+      },
+      {
+        name: 'EU Fri tale + 500 GB - 6 mdr. til 119 kr./md herefter 169 kr./md.',
+        bindingPeriod: 6,
+        hasBindingPeriod: true,
+        price: { originalPrice: { value: 169 }, productBasePrice: { value: 119 }, minimumPrice: { value: 16862 } },
+      },
+    ],
+  }).replace(/"/g, '&quot;');
+  const callmePdp = `<script type="application/ld+json">{"@type":"ProductGroup","brand":{"name":"Apple"},"hasVariant":[{"name":"Apple iPhone Duo 256GB Star White","additionalProperty":{"name":"Storage Capacity","value":"256 GB"},"offers":{"price":"16.099","availability":"https://schema.org/InStock"}}]}</script><div :default-variant="${callmeDef}"></div>`;
+
+  const norlysCatalog = `<p><a href="/shop/apple/apple-mobiler/apple-iphone-duo/">Apple iPhone Duo</a></p>`;
+  const norlysPdp = `<script type="application/json" data-vue-query-state>${JSON.stringify({
+    queries: [
+      {
+        state: {
+          data: {
+            data: {
+              offerings: [
+                {
+                  brand: 'Apple',
+                  displayName: 'Apple iPhone Duo',
+                  variants: [{ storageCapacity: '256', storageCapacityUnit: 'GB', color: 'Star White', isShowInStock: true }],
+                },
+              ],
+              selectionPrice: {
+                priceOverview: {
+                  basePrice: { value: 17999 },
+                  discountTotal: { value: 2200 },
+                  monthlySubscriptionTotal: { value: 199 },
+                  minimumPrice: { value: 17083 },
+                  subscriptions: [{ name: 'Fri 100', bindingPeriod: 6, monthlyPrice: { value: 199 }, totalPrice: { value: 1194 } }],
+                  paymentFees: [{ totalPrice: { value: 90 } }],
+                  hardwareFees: [{ name: 'Apple iPhone Duo 256GB Star White betal her og nu', totalPrice: { value: 15799 } }],
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  })}</script>`;
+
+  const telenorCatalog = `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'CollectionPage',
+    mainEntity: { itemListElement: [{ name: 'Apple iPhone Duo', Url: '/shop/mobil/apple/apple-iphone-duo-256gb-white/' }] },
+  })}</script>`;
+  const telenorPdp = `
+    <script>${JSON.stringify([
+      {
+        deviceName: 'Apple iPhone Duo',
+        identifyCode: 'apple-iphone-duo-256gb-white',
+        prices: {
+          devicePrice: '17.999,-',
+          deviceDiscountFromContract: '-2.300,-',
+          devicePriceWithDiscount: '15.699,-',
+          totalMinimumPrice: '17.433,-',
+          subscriptionMonthlyPrice: '289,-',
+          subscriptionCommitmentPeriod: 6,
+        },
+      },
+    ])}</script>
+    <script>${JSON.stringify({
+      subscriptions: [
+        {
+          identifyCode: 'apple-iphone-duo-256gb-white',
+          atlSubscriptionGroups: [
+            {
+              groupName: 'Til alle',
+              subscriptionVms: [
+                { subscriptionNameHeader: '120 GB', subscriptionNameBody: '+ Fri tale', subscriptionPrice: '239,- /md', discountWithSubscription: '2.000,-', signUpFeePrice: '0,-' },
+                { subscriptionNameHeader: 'Fri Data', subscriptionNameBody: '+ Fri tale', subscriptionPrice: '289,- /md', discountWithSubscription: '2.300,-', signUpFeePrice: '0,-' },
+              ],
+            },
+            {
+              groupName: 'Til børn',
+              subscriptionVms: [
+                { subscriptionNameHeader: '5 GB', subscriptionNameBody: '+ Fri tale (U13)', subscriptionPrice: '99,- /md', discountWithSubscription: '1.400,-', signUpFeePrice: '0,-' },
+              ],
+            },
+          ],
+        },
+      ],
+    })}</script>`;
+
+  const youseePayload = JSON.stringify({
+    products: [
+      {
+        name: 'iPhone Duo',
+        brand: 'Apple',
+        url: 'https://yousee.dk/shop/mobiltelefoner/apple/iphone-duo',
+        originalOfferingDisplayName: 'iPhone Duo 256GB Star White',
+        defaultOfferingOptions: { memory: '256 GB' },
+        plan: { id: 'plan-fri', name: 'Fri Data Mobil' },
+        pricingMatrix: {
+          'plan-fri': {
+            null: {
+              device: { nrc: { value: 15399, discount: 2600, valueWithoutDiscount: 17999 } },
+              plan: { mrc: { value: 299 } },
+              oneTimeTotal: { value: 0 },
+              minPrice: 17193,
+              commitmentPeriod: 6,
+            },
+          },
+          null: { null: { device: { nrc: { value: 17999 } } } },
+        },
+      },
+    ],
+  });
+  const youseeHtml = `<script>window.portal.initialState.productsList = { x: JSON.parse(${JSON.stringify(youseePayload)}) };</script>`;
+
+  const treHtml = `<script>window.APOLLO_CONSUMER_STATE = ${JSON.stringify({
+    'VariantOffering:4_1_2': { price: { sellingPrice: 15699, minimumPrice: 17439, reductionAmount: 2300 } },
+    'VariantV4:4_1_2': { name: 'iPhone Duo', size: '256 GB', offering: { __ref: 'VariantOffering:4_1_2' } },
+    'LegacyListPageDevice:4_1_2': { name: 'iPhone Duo', brand: 'Apple', slug: 'iphone-duo', variants: [{ __ref: 'VariantV4:4_1_2' }] },
+  })};</script>`;
+
+  const cbbHtml = `<script>self.__next_f.push([1,"\\"legalText\\":\\"Min. pris i 6 mdr.: 17.713 kr. inkl. abonnement med Fri Data og oprettelse.\\",\\"mainTitle\\":\\"iPhone Duo\\",\\"buttonText\\":\\"Læs mere\\",\\"teaserText\\":\\"Fra kun 16.339 kr.\\""]);</script><h2><span>iPhone Duo</span></h2><p><span>Fra kun 16.339 kr.</span></p></div><a href="/shop/mobiltelefoner/apple/iphone-duo">Læs mere</a>`;
+
+  const telmoreHtml = `<div class="col-md-6 col-12"><span class="gray--text">Apple</span><strong class="h4">iPhone Duo</strong><span class="tlm-product-list-card__price">15.999</span><span>Mobilrabat: 2.000 kr.</span><a href="/shop/mobiltelefoner/apple/iphone-duo-star-white-256gb">Se mere</a><span>Mindstepris: 17.793 kr.</span></div>`;
+
+  const oisterHtml = `<a href="/kundeshop/mobiler/apple/iphone-duo-256gb/">iPhone Duo</a><script>var p=[{"name":"iPhone Duo 256GB Star White","id":"7578","price":"18000.00","originalPrice":null,"brand":"Apple"}];</script>`;
+
+  // Verify each standalone parser directly
+  assert.equal(parseCallMeCatalog(callmeCatalog).length, 1);
+  assert.equal(parseCallMePdp(callmePdp, 'https://www.callme.dk/shop/apple/apple-mobiler/apple-iphone-duo/', '256 GB')?.minimumTotalDkk, 16742);
+  assert.equal(parseNorlysCatalog(norlysCatalog).length, 1);
+  assert.equal(parseNorlysPdp(norlysPdp, 'https://shop.norlys.dk/shop/apple/apple-mobiler/apple-iphone-duo/', '256 GB')?.minimumTotalDkk, 17083);
+  assert.equal(parseTelenorCatalog(telenorCatalog).length, 1);
+  const tnOffer = parseTelenorPdp(telenorPdp, 'https://www.telenor.dk/shop/mobil/apple/apple-iphone-duo-256gb-white/', '256 GB');
+  assert.equal(tnOffer?.minimumTotalDkk, 17433);
+  assert.equal(tnOffer?.planName, '120 GB + Fri tale', 'should exclude U13 children plans and prefer lower monthly plan on tie');
+  assert.equal(parseYouSeeCatalog(youseeHtml)[0]?.minimumTotalDkk, 17193);
+  assert.equal(parseTreCatalog(treHtml)[0]?.minimumTotalDkk, 17439);
+  assert.equal(parseCbbCatalog(cbbHtml)[0]?.minimumTotalDkk, 17713);
+  assert.equal(parseTelmoreCatalog(telmoreHtml)[0]?.minimumTotalDkk, 17793);
+  assert.equal(parseOisterCatalog(oisterHtml)[0]?.url, 'https://www.oister.dk/kundeshop/mobiler/apple/iphone-duo-256gb/');
+
+  // End-to-end priser_mobil MCP tool call across all 8 operators + Prisjagt retail comparison
+  const mockMobilFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url === 'https://www.callme.dk/webshop/mobiler/') return new Response(callmeCatalog, { status: 200 });
+    if (url.startsWith('https://www.callme.dk/shop/')) return new Response(callmePdp, { status: 200 });
+    if (url === 'https://shop.norlys.dk/privat/webshop/mobiler/') return new Response(norlysCatalog, { status: 200 });
+    if (url.startsWith('https://shop.norlys.dk/shop/')) return new Response(norlysPdp, { status: 200 });
+    if (url === 'https://www.telenor.dk/shop/mobiler/') return new Response(telenorCatalog, { status: 200 });
+    if (url.startsWith('https://www.telenor.dk/shop/mobil/')) return new Response(telenorPdp, { status: 200 });
+    if (url === 'https://yousee.dk/shop/mobiltelefoner') return new Response(youseeHtml, { status: 200 });
+    if (url === 'https://www.3.dk/shop/mobiler/') return new Response(treHtml, { status: 200 });
+    if (url === 'https://www.cbb.dk/shop/mobiltelefoner/') return new Response(cbbHtml, { status: 200 });
+    if (url === 'https://www.telmore.dk/shop/mobiltelefoner') return new Response(telmoreHtml, { status: 200 });
+    if (url === 'https://www.oister.dk/mobiler/') return new Response(oisterHtml, { status: 200 });
+    throw new Error(`Unexpected mobil URL: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const mockRetailFetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === 'https://prisjagt.dk/_internal/bff') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+      if (body.query?.includes('SearchProducts')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              newSearch: {
+                results: {
+                  products: {
+                    nodes: [
+                      {
+                        __typename: 'Product',
+                        productId: 17193119,
+                        name: 'Apple iPhone Duo 256GB',
+                        pathName: '/product.php?p=17193119',
+                        priceSummary: { regular: 17990 },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            product: {
+              id: 17193119,
+              name: 'Apple iPhone Duo 256GB',
+              pathName: '/product.php?p=17193119',
+              priceSummary: { regular: 17990 },
+              prices: {
+                nodes: [
+                  {
+                    store: { name: 'Proshop' },
+                    price: { exclShipping: 17990, inclShipping: 17990 },
+                    stock: { status: 'in_stock', statusText: 'På lager' },
+                    externalUri: 'https://www.proshop.dk/iphone-duo',
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected retail URL: ${url}`);
+  }) as unknown as typeof fetch;
+
+  const retailClient = new PriserClient(mockRetailFetch);
+  const mobilClient = new MobilPriserClient(mockMobilFetch);
+
+  const out = await callSingleTool(
+    (s) => registerPriserTools(s, retailClient, mobilClient),
+    'priser_mobil',
+    { query: 'iPhone Duo 256 GB' },
+  );
+  assert.match(out, /\| Call me \|.*16\.099,00 kr\..*99 kr\.\/md\. \(herefter 149 kr\.\/md\.\).*6 mdr\. \| \*\*16\.742,00 kr\.\*\*/);
+  assert.match(out, /\| Norlys \|.*15\.799,00 kr\..*Fri 100.*17\.083,00 kr\./);
+  assert.match(out, /\| YouSee \|.*15\.399,00 kr\..*Fri Data Mobil.*17\.193,00 kr\./);
+  assert.match(out, /\| Telenor \|.*15\.999,00 kr\..*120 GB \+ Fri tale.*17\.433,00 kr\./);
+  assert.match(out, /\| 3 \|.*15\.699,00 kr\..*17\.439,00 kr\./);
+  assert.match(out, /\| CBB Mobil \|.*16\.339,00 kr\..*17\.713,00 kr\./);
+  assert.match(out, /\| Telmore \|.*15\.999,00 kr\..*17\.793,00 kr\./);
+  assert.match(out, /\| OiSTER \|.*18\.000,00 kr\./);
+  assert.match(out, /\| Proshop \(uden abn\.\) \|.*17\.990,00 kr\./);
+  assert.match(out, /sparer \*\*1\.248,00 kr\.\*\*/);
+  assert.ok(out.indexOf('| Call me |') < out.indexOf('| Norlys |') && out.indexOf('| Norlys |') < out.indexOf('| YouSee |'));
+
+  // Partial operator failure resilience
+  const flakyMobil = new MobilPriserClient((async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('telenor.dk')) return new Response('unavailable', { status: 503 });
+    return mockMobilFetch(input);
+  }) as unknown as typeof fetch);
+  const partialRes = await flakyMobil.search('iPhone Duo 256 GB', { operators: ['callme', 'telenor'] });
+  assert.equal(partialRes.offers.length, 1);
+  assert.equal(partialRes.offers[0]?.operator, 'callme');
+  assert.match(partialRes.operatorErrors.telenor ?? '', /503/);
+});
+
+test('hidden seasonal schedule picks timely Danish flows year-round without leaking raw MM-DD dates to UI', () => {
+  // Year-wrap helper checks
+  assert.equal(isDateInSeasonWindow('12-19', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('12-31', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-01', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-25', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-26', '12-19', '01-25'), false);
+  assert.equal(isDateInSeasonWindow('12-18', '12-19', '01-25'), false);
+  assert.equal(isDateInSeasonWindow('03-15', '03-01', '04-15'), true);
+  assert.equal(isDateInSeasonWindow('04-16', '03-01', '04-15'), false);
+
+  const allKeys = Object.keys(WORKFLOW_SEASONS);
+  assert.equal(getCopenhagenMmDd(new Date('2026-12-19T12:00:00Z')), '12-19');
+
+  const seasonChecks: Array<[string, string, string, string, string]> = [
+    ['2026-12-19T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Post-Christmas &amp; January sales', 'Jule- &amp; januarudsalg'],
+    ['2027-01-10T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Post-Christmas &amp; January sales', 'Jule- &amp; januarudsalg'],
+    ['2026-02-05T12:00:00Z', 'home_energy_audit', 'winter_swim_check', 'Winter peak tariffs', 'Vinterens spidslast-tariffer'],
+    ['2026-03-20T12:00:00Z', 'home_check', 'ev_buyer_check', 'Spring housing market', 'Forårets boligmarked'],
+    ['2026-05-10T12:00:00Z', 'summerhouse_check', 'shelter_trip', 'Summerhouse peak season', 'Højsæson for sommerhuse'],
+    ['2026-06-22T12:00:00Z', 'sale_deal_check', 'sail_harbour_plan', 'Danish summer sales', 'Sommersalg i Danmark'],
+    ['2026-08-01T12:00:00Z', 'tenant_rights_check', 'moving_home_dk', 'Student housing &amp; leases', 'Studiestart &amp; lejebolig'],
+    ['2026-09-20T12:00:00Z', 'phone_deal_check', 'foraging_and_wildlife', 'Autumn phone launches', 'Efterårets nye mobiler'],
+    ['2026-10-18T12:00:00Z', 'smart_power_plan', 'local_community_pulse', 'Winter grid tariff active', 'Vintertarifferne er startet'],
+    ['2026-11-25T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Black Week &amp; Christmas gifts', 'Black Week &amp; julegaver'],
+  ];
+
+  for (const [iso, expectedTop, expectedSecond, expectedTagEn, expectedTagDa] of seasonChecks) {
+    const now = new Date(iso);
+    const picks = pickSeasonalFlows(allKeys, now, 3);
+    assert.ok(picks.length >= 2, `expected at least 2 seasonal picks for ${iso}`);
+    assert.equal(picks[0]?.key, expectedTop, `wrong top seasonal pick for ${iso}`);
+    assert.ok(
+      picks.slice(1).some((p) => p.key === expectedSecond),
+      `expected ${expectedSecond} in secondary picks for ${iso}, got ${picks.map((p) => p.key).join(', ')}`,
+    );
+
+    const enHtml = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en', now });
+    assert.match(enHtml, /id="flowFeatured"/);
+    assert.match(enHtml, new RegExp(`data-workflow="${expectedTop}"`));
+    assert.ok(enHtml.includes(expectedTagEn), `missing EN seasonal tag "${expectedTagEn}" for ${iso}`);
+    assert.doesNotMatch(enHtml, /"start":\s*"12-19"|"end":\s*"01-25"/, 'raw seasonal MM-DD dates must stay hidden from landing HTML');
+
+    const daHtml = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da', now });
+    assert.match(daHtml, /id="flowFeatured"/);
+    assert.ok(daHtml.includes(expectedTagDa), `missing DA seasonal tag "${expectedTagDa}" for ${iso}`);
+    assert.doesNotMatch(daHtml, /"start":\s*"12-19"|"end":\s*"01-25"/, 'raw seasonal MM-DD dates must stay hidden from Danish landing HTML');
+  }
+
+  // Every calendar day of a full leap year resolves at least 1 featured flow
+  for (let m = 0; m < 12; m++) {
+    for (let d = 1; d <= 28; d++) {
+      const picks = pickSeasonalFlows(allKeys, new Date(Date.UTC(2026, m, d, 12, 0, 0)), 3);
+      assert.ok(picks.length >= 1, `no seasonal flow matched for 2026-${m + 1}-${d}`);
+    }
+  }
+});
+
+
 
 
