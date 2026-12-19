@@ -14,6 +14,7 @@ import {
   SKARNLABS_SHARDS_HTML,
   SKARNLABS_SHARDS_SCRIPT,
 } from './brand.js';
+import { pickSeasonalFlows } from './flow-seasons.js';
 import type { UiLang } from './i18n.js';
 import { PUBLIC_BUNDLES, PUBLIC_SERVICES } from '../core/config.js';
 import { escapeHtml, safeJsonForScript, sha256CspHash } from '../core/http-guard.js';
@@ -605,9 +606,9 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       flowsKicker: 'Built-in MCP prompts & portable agent skills',
       flowsH2: 'Ready-made Danish flows',
       flowsSub:
-        'The real value isn’t 66 isolated tools — it’s chaining them together. All 23 public flows are built into dkmcp.dk/mcp as MCP prompts and ship as portable SKILL.md files.',
+        'The real value isn’t 66 isolated tools — it’s chaining them together. All 29 public flows are built into dkmcp.dk/mcp as MCP prompts and ship as portable SKILL.md files.',
       flowsFooterHtml:
-        'Using Claude Code, Cursor, or Antigravity? Browse all 30 portable <code>SKILL.md</code> files in <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
+        'Using Claude Code, Cursor, or Antigravity? Browse all 38 portable <code>SKILL.md</code> files in <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
       flowFilterAria: 'Filter Danish flows by category',
       flowCatAll: 'All',
       flowCatHome: 'Home & energy',
@@ -701,7 +702,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       demoCalling: 'Fetching',
       servicesH2: '2. Add personal accounts — 100% local',
       servicesSub: 'Optional: connect Bank, Aula, Holdsport, Nemlig, Theta, Oase, Tradera, Facebook Marketplace, or DBA selling. Everything stays on your own machine.',
-      pubTag: 'Hosted · 34 modules · 66 tools · 23 flows',
+      pubTag: 'Hosted · 34 modules · 66 tools · 29 flows',
       pubH3: 'Public Danish data',
       pubSub: 'Read-only, stateless, no account needed.',
       catAll: 'All',
@@ -1891,6 +1892,120 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           tools: ['arter_species', 'arter_observations', 'udinaturen_nearby', 'dk_weather', 'dk_pollen_aqi'],
         },
         {
+          key: 'sale_deal_check',
+          scope: 'hosted',
+          category: 'shop',
+          promptName: 'sale_deal_check',
+          skillSlug: 'udsalgstjek',
+          badge: 'Hosted MCP Prompt · /sale_deal_check',
+          title: 'Sale & discount reality check (Udsalgstjek)',
+          shortDesc: 'Tests Danish sale "førpris" banners against Prisjagt (100+ stores), telcos, DBA & CVR.',
+          chain: 'priser_search → priser_offers → priser_mobil → dba_price_check → cvr_search',
+          sub: 'Built for Danish post-Christmas sales, Januarudsalg, Black Week, and Sommerudsalg — separates genuine discounts from inflated before-prices and club-only traps.',
+          steps: [
+            ['Live multi-store scan', 'Checks Prisjagt.dk (100+ shops), Komplett, Elgiganten & Power incl. before-prices, shipping & stock.'],
+            ['Telco & used-market benchmark', 'Runs priser_mobil for smartphones and benchmarks DBA/GulogGratis used medians so you never overpay.'],
+            ['Webshop & EU sanity check', 'Verifies unfamiliar cheap webshops in CVR and converts EUR/SEK offers via live ECB rates.'],
+          ],
+          examplePrompt: 'Run an Udsalgstjek on "LG C5 65 OLED" advertised at 9.999 kr. — is it actually a real January sale bargain?',
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil', 'dba_price_check', 'gg_search', 'dk_currency_convert', 'cvr_search'],
+        },
+        {
+          key: 'phone_deal_check',
+          scope: 'hosted',
+          category: 'shop',
+          promptName: 'phone_deal_check',
+          skillSlug: 'mobiltjek',
+          badge: 'Hosted MCP Prompt · /phone_deal_check',
+          title: 'Smartphone + Danish plan check (Mobiltjek)',
+          shortDesc: 'Live mindstepris across all 8 Danish mobile operators vs. no-plan retail & DBA trade-in value.',
+          chain: 'priser_mobil → priser_offers → dba_price_check → gg_search',
+          sub: 'Compares phone price, monthly plan, post-promo rate step-ups, binding period, and fees across Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore & OiSTER against cash retail and selling your old phone.',
+          steps: [
+            ['All 8 Danish operators live', 'Calls priser_mobil for live mindstepris across Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore & OiSTER.'],
+            ['No-plan retail & post-promo catch', 'Benchmarks Proshop/Elgiganten/Power no-plan prices and flags when intro rates jump (e.g. 99 → 149 kr./md.).'],
+            ['Net upgrade cost', 'Checks DBA used medians for your current phone so you see the real out-of-pocket upgrade price.'],
+          ],
+          examplePrompt: 'Run a Mobiltjek for iPhone Duo 256 GB if I sell my current iPhone 15 Pro 256 GB on DBA.',
+          tools: ['priser_mobil', 'priser_search', 'priser_offers', 'dba_price_check', 'gg_search', 'dk_currency_convert'],
+        },
+        {
+          key: 'ev_buyer_check',
+          scope: 'hosted',
+          category: 'home',
+          promptName: 'ev_buyer_check',
+          skillSlug: 'elbilstjek',
+          badge: 'Hosted MCP Prompt · /ev_buyer_check',
+          title: 'Used EV buyer check (Elbilstjek)',
+          shortDesc: 'Motorregister tow weight, syn & debt + DBA EV value + real overnight home-charging kr./km.',
+          chain: 'bil_lookup → dba_price_check → elpriser_cheapest → nettarif_lookup',
+          sub: 'Vets a used electric car in Denmark end-to-end: official DMR towing limit (træk), mileage & debt, fair used EV price, and true DKK/kWh home-charging cost.',
+          steps: [
+            ['DMR tow hook, syn & debt', 'Checks Motorregister for towing weight (med/uden bremser), monotonic odometer logs, and registered restgæld.'],
+            ['Used EV market value', 'Benchmarks asking price against DBA p25–median–p75 and GulogGratis comparables.'],
+            ['True home-charging kr./km', 'Combines DK1/DK2 overnight spot windows with local DSO Nettarif C night vs. 17–21 peak rates.'],
+          ],
+          examplePrompt: 'Run an Elbilstjek on plate AB12345 in DK2 (Radius) for 15,000 km/year.',
+          tools: ['dba_get_listing', 'gg_get_listing', 'bil_lookup', 'dba_price_check', 'gg_search', 'elpriser_today', 'elpriser_cheapest', 'nettarif_lookup'],
+        },
+        {
+          key: 'summerhouse_check',
+          scope: 'hosted',
+          category: 'home',
+          promptName: 'summerhouse_check',
+          skillSlug: 'sommerhustjek',
+          badge: 'Hosted MCP Prompt · /summerhouse_check',
+          title: 'Summerhouse & plot check (Sommerhustjek)',
+          shortDesc: 'BBR heating/roof, fritidshus comps, 75% realkredit, electric tariffs, coast & Sommerhusloven.',
+          chain: 'bolig_bbr → bolig_search → bolig_mortgage_rates → nettarif_lookup → dk_sea_temp → love_search',
+          sub: 'Evaluates a Danish sommerhus or fritidsgrund before bidding: BBR roof/heating risks, 75% fritidshus financing, electric-heating kWh costs, beaches, and Sommerhusloven.',
+          steps: [
+            ['BBR, comps & 75% financing', 'Checks BBR heating/asbestos, prior tinglyste sales, local fritidshus comps, and live 75% realkredit rates.'],
+            ['Electric-heating reality', 'Combines DK1/DK2 spot prices with local DSO Nettarif C so winter heating costs are never a surprise.'],
+            ['Coast, nature & rules', 'Checks sea temp, Blue Flag spots, nearby harbours, and Sommerhusloven rules on rental & year-round use.'],
+          ],
+          examplePrompt: 'Run a Sommerhustjek for a fritidshus in Tisvildeleje: BBR, local comps, 75% realkredit, electric heating, and nearby coast.',
+          tools: ['bolig_bbr', 'bolig_search', 'bolig_mortgage_rates', 'elpriser_today', 'nettarif_lookup', 'dk_sea_temp', 'udinaturen_nearby', 'havne_search', 'love_search'],
+        },
+        {
+          key: 'local_community_pulse',
+          scope: 'hosted',
+          category: 'everyday',
+          promptName: 'local_community_pulse',
+          skillSlug: 'lokaltjek',
+          badge: 'Hosted MCP Prompt · /local_community_pulse',
+          title: 'Local communities & events (Lokaltjek)',
+          shortDesc: 'Nearby Danish groups & upcoming events on Theta paired with weather, holidays & pools.',
+          chain: 'dk_address_search → theta_groups → theta_events → dk_weather → svoemmehal_search',
+          sub: 'Surfaces what is actually happening in your Danish town or neighbourhood on app.theta.dk alongside weather, holidays, pools, and outdoor spots.',
+          steps: [
+            ['Local Theta groups & events', 'Finds active Danish community groups and upcoming meetups, markets, and workshops near your postcode.'],
+            ['Weather & holiday timing', 'Adds 3-day DMI forecast and Danish holiday/week context for planning outings.'],
+            ['Nearby public facilities', 'Rounds out the brief with nearby swimming pools and Udinaturen outdoor spots.'],
+          ],
+          examplePrompt: 'Run a Lokaltjek for Aarhus this week: Theta groups, upcoming community events, weather, and nearby pools.',
+          tools: ['dk_address_search', 'theta_groups', 'theta_events', 'dk_holidays', 'dk_weather', 'svoemmehal_search', 'udinaturen_nearby'],
+        },
+        {
+          key: 'winter_swim_check',
+          scope: 'hosted',
+          category: 'nature',
+          promptName: 'winter_swim_check',
+          skillSlug: 'vinterbadning',
+          badge: 'Hosted MCP Prompt · /winter_swim_check',
+          title: 'Winter swimming & sea-dip brief (Vinterbadning)',
+          shortDesc: 'Live Danish sea temp & waves, wind chill, daylight hours, harbour saunas & indoor pool backup.',
+          chain: 'dk_sea_temp → dk_weather → dk_pollen_aqi → havne_search → svoemmehal_search',
+          sub: 'Instant go/no-go check for a Danish sea dip with live water temperature, wind gusts, sunrise/sunset window, harbour saunas, and warm indoor pool backups.',
+          steps: [
+            ['Water, waves & wind chill', 'Pulls live sea temperature and wave height paired with DMI wind speed, gusts, and air temperature.'],
+            ['Daylight window', 'Checks exact Danish sunrise and sunset times so you time the dip safely in daylight.'],
+            ['Sauna & warm backup', 'Lists nearby harbours with badstue/sauna and indoor swimming pools (incl. live SvømKBH hours).'],
+          ],
+          examplePrompt: 'Run a Vinterbadning check for Amager Strand tomorrow morning — water temp, wind chill, sunrise, and indoor pool backup.',
+          tools: ['dk_sea_temp', 'dk_weather', 'dk_pollen_aqi', 'havne_search', 'svoemmehal_search', 'svoemmehal_info'],
+        },
+        {
           key: 'family_dinner_shop',
           scope: 'local',
           category: 'local',
@@ -1985,6 +2100,44 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           examplePrompt: 'Run Sælg på tværs: check my active DBA ads against items sold on Vinted and Marketplace, and prepare delist actions.',
           tools: ['priser_search', 'dba_price_check', 'gg_search', 'dba_filters', 'dba_draft_ad', 'dba_publish_ad', 'dba_my_ads', 'dba_ad_action', 'dba_messages'],
         },
+        {
+          key: 'nordic_vintage_hunt',
+          scope: 'local',
+          category: 'local',
+          promptName: 'nordic_vintage_hunt',
+          skillSlug: 'nordisk-fund',
+          badge: 'Local + Public · /nordic_vintage_hunt',
+          title: 'Nordic vintage & design hunt (Nordisk fundjagt)',
+          shortDesc: 'Compares Swedish Tradera sold & live prices (SEK → DKK) against DBA & Bruun Rasmussen.',
+          chain: 'tradera_sold_prices → tradera_search → dba_price_check → auktion_search',
+          sub: 'Spots weak-SEK bargains on Swedish Tradera vs. Danish DBA, GulogGratis, and Bruun Rasmussen — with live ECB SEK → DKK conversion and intra-EU shipping reality.',
+          steps: [
+            ['Real Swedish sold prices', 'Checks Tradera completed sale p25/median/p75 and active auctions converted live from SEK to DKK.'],
+            ['Danish private & auction comps', 'Benchmarks against DBA p25–median–p75, GulogGratis, and Bruun Rasmussen estimates (+25% buyer’s premium).'],
+            ['Target max bid in DKK', 'Factors in Sweden → Denmark shipping (no EU customs) so you know your exact walk-away price.'],
+          ],
+          examplePrompt: 'Run a Nordisk fundjagt for "PH 5 lampe": compare Tradera sold prices in DKK vs. DBA and Bruun Rasmussen.',
+          tools: ['dk_status', 'tradera_sold_prices', 'tradera_search', 'dba_price_check', 'dba_search', 'gg_search', 'auktion_search', 'priser_search'],
+        },
+        {
+          key: 'community_and_group_digest',
+          scope: 'local',
+          category: 'local',
+          promptName: 'community_and_group_digest',
+          skillSlug: 'gruppebrief',
+          badge: 'Local + Public · /community_and_group_digest',
+          title: 'Private Oase & Theta digest (Gruppebrief)',
+          shortDesc: 'Calm, read-only digest of your encrypted Oase spaces & Theta groups with weather & holidays.',
+          chain: 'oase_list_spaces → oase_list_posts → theta_feed → theta_events → dk_weather',
+          sub: 'Pulls open polls, upcoming group events, unread threads, and pending RSVPs across encrypted Oase spaces and Theta into one calm briefing — strictly read-only.',
+          steps: [
+            ['Encrypted Oase spaces', 'Decrypts recent posts, polls, tasks, and chat threads locally via your Oase KMS keys.'],
+            ['Theta groups & notifications', 'Checks your Theta home feed, upcoming events, and unread messages locally.'],
+            ['Calendar & weather context', 'Pairs upcoming events with Danish holidays and 3-day DMI forecast; never posts or RSVPs automatically.'],
+          ],
+          examplePrompt: 'Give me a Gruppebrief across my Oase spaces and Theta groups with open polls and upcoming events.',
+          tools: ['dk_status', 'oase_list_spaces', 'oase_list_posts', 'oase_get_messages', 'theta_feed', 'theta_notifications', 'theta_events', 'dk_holidays', 'dk_weather'],
+        },
       ],
     },
     da: {
@@ -2049,9 +2202,9 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       flowsKicker: 'Indbyggede MCP-prompts & bærbare agent-skills',
       flowsH2: 'Færdige danske flows',
       flowsSub:
-        'Den virkelige værdi er ikke 66 enkelte værktøjer — det er at kæde dem sammen. Alle 23 offentlige flows er indbygget direkte i dkmcp.dk/mcp som MCP-prompts og følger med som SKILL.md-filer.',
+        'Den virkelige værdi er ikke 66 enkelte værktøjer — det er at kæde dem sammen. Alle 29 offentlige flows er indbygget direkte i dkmcp.dk/mcp som MCP-prompts og følger med som SKILL.md-filer.',
       flowsFooterHtml:
-        'Bruger du Claude Code, Cursor eller Antigravity? Se alle 30 bærbare <code>SKILL.md</code>-filer på <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
+        'Bruger du Claude Code, Cursor eller Antigravity? Se alle 38 bærbare <code>SKILL.md</code>-filer på <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
       flowFilterAria: 'Filtrér danske flows efter kategori',
       flowCatAll: 'Alle',
       flowCatHome: 'Bolig & energi',
@@ -2145,7 +2298,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       demoCalling: 'Henter',
       servicesH2: '2. Tilføj personlige konti — 100 % lokalt',
       servicesSub: 'Valgfrit: kobl Bank, Aula, Holdsport, Nemlig, Theta, Oase, Tradera, Facebook Marketplace eller DBA-salg på. Alt forbliver på din egen maskine.',
-      pubTag: 'Hostet · 34 moduler · 66 værktøjer · 23 flows',
+      pubTag: 'Hostet · 34 moduler · 66 værktøjer · 29 flows',
       pubH3: 'Offentlige danske data',
       pubSub: 'Skrivebeskyttet, uden konto og uden cookies.',
       catAll: 'Alle',
@@ -3335,6 +3488,120 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           tools: ['arter_species', 'arter_observations', 'udinaturen_nearby', 'dk_weather', 'dk_pollen_aqi'],
         },
         {
+          key: 'sale_deal_check',
+          scope: 'hosted',
+          category: 'shop',
+          promptName: 'sale_deal_check',
+          skillSlug: 'udsalgstjek',
+          badge: 'Hostet MCP-prompt · /sale_deal_check',
+          title: 'Udsalgstjek (er rabatten ægte?)',
+          shortDesc: 'Tjekker danske udsalgs- og førpriser mod Prisjagt (100+ butikker), teleselskaber, DBA & CVR.',
+          chain: 'priser_search → priser_offers → priser_mobil → dba_price_check → cvr_search',
+          sub: 'Skabt til jule- og januarudsalg, Black Week og sommersalg — skiller reelle prisfald fra oppustede førpriser og kundeklub-lokketilbud.',
+          steps: [
+            ['Live butiks-tjek', 'Tjekker Prisjagt.dk (100+ butikker), Komplett, Elgiganten og Power inkl. førpriser, fragt og lagerstatus.'],
+            ['Teleselskaber & brugtmarked', 'Kalder priser_mobil på telefoner og sammenligner med DBA/GulogGratis-medianen, så du ikke betaler overpris.'],
+            ['Webshop & EU-tjek', 'Verificerer ukendte billige webshops i CVR og omregner EUR/SEK-tilbud med live ECB-kurser.'],
+          ],
+          examplePrompt: 'Lav et Udsalgstjek på "LG C5 65 OLED" sat ned til 9.999 kr. — er det faktisk et godt januarudsalgs-kup?',
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil', 'dba_price_check', 'gg_search', 'dk_currency_convert', 'cvr_search'],
+        },
+        {
+          key: 'phone_deal_check',
+          scope: 'hosted',
+          category: 'shop',
+          promptName: 'phone_deal_check',
+          skillSlug: 'mobiltjek',
+          badge: 'Hostet MCP-prompt · /phone_deal_check',
+          title: 'Mobiltjek (mobil m. abonnement vs. kontant)',
+          shortDesc: 'Live mindstepris hos alle 8 danske teleselskaber op mod kontantkøb & salg af din gamle mobil.',
+          chain: 'priser_mobil → priser_offers → dba_price_check → gg_search',
+          sub: 'Sammenligner mobilpris, abonnement, prisstigning efter kampagne, binding og gebyrer hos Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore og OiSTER op mod kontantkøb og DBA-gensalg.',
+          steps: [
+            ['Alle 8 danske teleselskaber live', 'Kalder priser_mobil og finder aktuel mindstepris hos Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore og OiSTER.'],
+            ['Kontantpris & prisstigning', 'Holder prisen op mod Proshop/Elgiganten/Power uden abonnement og viser præcis hvornår introprisen stiger.'],
+            ['Reel opgraderingspris', 'Tjekker DBA-medianen på din nuværende telefon, så du ser netto-prisen for at skifte.'],
+          ],
+          examplePrompt: 'Lav et Mobiltjek på iPhone Duo 256 GB, hvis jeg sælger min nuværende iPhone 15 Pro 256 GB på DBA.',
+          tools: ['priser_mobil', 'priser_search', 'priser_offers', 'dba_price_check', 'gg_search', 'dk_currency_convert'],
+        },
+        {
+          key: 'ev_buyer_check',
+          scope: 'hosted',
+          category: 'home',
+          promptName: 'ev_buyer_check',
+          skillSlug: 'elbilstjek',
+          badge: 'Hostet MCP-prompt · /ev_buyer_check',
+          title: 'Elbilstjek (brugt elbil, træk & kr./km)',
+          shortDesc: 'Motorregister (træk, syn & restgæld) + DBA-pris + reel hjemmeladning i kr./km med nettarif.',
+          chain: 'bil_lookup → dba_price_check → elpriser_cheapest → nettarif_lookup',
+          sub: 'Gennemgår en brugt elbil fra ende til anden: officiel DMR-trækvægt, kilometertal og restgæld, fair markedspris og din faktiske elpris pr. km hjemme.',
+          steps: [
+            ['DMR-træk, syn & restgæld', 'Tjekker Motorregistret for anhængertræk (med/uden bremser), stigende km-stand ved syn og tinglyst gæld.'],
+            ['Fair brugtpris på elbilen', 'Sammenligner udbudsprisen med DBA p25–median–p75 og GulogGratis for samme model og variant.'],
+            ['Reel hjemmeladning i kr./km', 'Kombinerer nattens billigste DK1/DK2-spotpris med lokalt netselskabs Nettarif C (lavlast vs. 17–21 spids).'],
+          ],
+          examplePrompt: 'Lav et Elbilstjek på nummerplade AB12345 i DK2 (Radius) ved 15.000 km/år.',
+          tools: ['dba_get_listing', 'gg_get_listing', 'bil_lookup', 'dba_price_check', 'gg_search', 'elpriser_today', 'elpriser_cheapest', 'nettarif_lookup'],
+        },
+        {
+          key: 'summerhouse_check',
+          scope: 'hosted',
+          category: 'home',
+          promptName: 'summerhouse_check',
+          skillSlug: 'sommerhustjek',
+          badge: 'Hostet MCP-prompt · /summerhouse_check',
+          title: 'Sommerhustjek (sommerhus & fritidsgrund)',
+          shortDesc: 'BBR-varme/tag, fritidshus-priser, 75 % realkredit, eltariffer, kyst & Sommerhusloven.',
+          chain: 'bolig_bbr → bolig_search → bolig_mortgage_rates → nettarif_lookup → dk_sea_temp → love_search',
+          sub: 'Vurderer et dansk sommerhus eller en fritidsgrund før bud: BBR-risici, 75 % fritidshus-finansiering, elvarme-omkostning, strand/havn og Sommerhusloven.',
+          steps: [
+            ['BBR, sammenligninger & 75 % lån', 'Tjekker BBR-varme/asbest, tinglyste salg, lokale fritidshuse og live 75 % realkreditrenter.'],
+            ['Elvarme & varmepumpe-økonomi', 'Lægger DK1/DK2-spotpris sammen med lokalt netselskabs Nettarif C inkl. vinterens spidslast.'],
+            ['Kyst, natur & regler', 'Tjekker havtemperatur, Blå Flag, nærmeste havne samt Sommerhuslovens regler om helårsbeboelse og udlejning.'],
+          ],
+          examplePrompt: 'Lav et Sommerhustjek på et fritidshus i Tisvildeleje: BBR, lokale priser, 75 % realkredit, elvarme og kyst.',
+          tools: ['bolig_bbr', 'bolig_search', 'bolig_mortgage_rates', 'elpriser_today', 'nettarif_lookup', 'dk_sea_temp', 'udinaturen_nearby', 'havne_search', 'love_search'],
+        },
+        {
+          key: 'local_community_pulse',
+          scope: 'hosted',
+          category: 'everyday',
+          promptName: 'local_community_pulse',
+          skillSlug: 'lokaltjek',
+          badge: 'Hostet MCP-prompt · /local_community_pulse',
+          title: 'Lokaltjek (Theta-fællesskaber & events)',
+          shortDesc: 'Lokale danske grupper og kommende events på Theta koblet med vejr, helligdage & svømmehaller.',
+          chain: 'dk_address_search → theta_groups → theta_events → dk_weather → svoemmehal_search',
+          sub: 'Viser hvad der rører sig i din by eller dit lokalområde på app.theta.dk sammen med vejrudsigt, helligdage, svømmehaller og friluftsliv.',
+          steps: [
+            ['Lokale Theta-grupper & events', 'Finder aktive danske fællesskaber og kommende møder, markeder og workshops tæt på dit postnummer.'],
+            ['Vejr & kalenderkontekst', 'Tilføjer 3-dages DMI-prognose samt danske helligdage og ugenummer.'],
+            ['Nærliggende tilbud', 'Supplerer med nærmeste svømmehaller og Udinaturen-steder, der passer til vejret.'],
+          ],
+          examplePrompt: 'Lav et Lokaltjek for Aarhus i denne uge: Theta-grupper, kommende events, vejr og svømmehaller.',
+          tools: ['dk_address_search', 'theta_groups', 'theta_events', 'dk_holidays', 'dk_weather', 'svoemmehal_search', 'udinaturen_nearby'],
+        },
+        {
+          key: 'winter_swim_check',
+          scope: 'hosted',
+          category: 'nature',
+          promptName: 'winter_swim_check',
+          skillSlug: 'vinterbadning',
+          badge: 'Hostet MCP-prompt · /winter_swim_check',
+          title: 'Vinterbadning & svømmetjek',
+          shortDesc: 'Live havtemperatur & bølger, vindkøling, dagslys, havnesaunaer & varm svømmehal som plan B.',
+          chain: 'dk_sea_temp → dk_weather → dk_pollen_aqi → havne_search → svoemmehal_search',
+          sub: 'Hurtigt go/no-go-tjek før et dyp i havet med live vandtemperatur, vindstød, solopgang/solnedgang, havnesaunaer og åbningstider i svømmehallen.',
+          steps: [
+            ['Vand, bølger & vindkøling', 'Henter live havtemperatur og bølgehøjde koblet med DMI-vind, vindstød og lufttemperatur.'],
+            ['Dagslys-vindue', 'Slår præcis solopgang og solnedgang op, så du rammer lyst vand.'],
+            ['Sauna & varm plan B', 'Finder nærliggende havne med badstue/sauna samt indendørs svømmehaller (inkl. live SvømKBH-tider).'],
+          ],
+          examplePrompt: 'Lav et Vinterbadning-tjek for Amager Strand i morgen tidlig — vandtemperatur, vind, solopgang og svømmehal som backup.',
+          tools: ['dk_sea_temp', 'dk_weather', 'dk_pollen_aqi', 'havne_search', 'svoemmehal_search', 'svoemmehal_info'],
+        },
+        {
           key: 'family_dinner_shop',
           scope: 'local',
           category: 'local',
@@ -3428,6 +3695,44 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           ],
           examplePrompt: 'Kør Sælg på tværs: tjek mine aktive DBA-annoncer op mod ting solgt på Vinted og Marketplace, og gør klar til at fjerne dubletter.',
           tools: ['priser_search', 'dba_price_check', 'gg_search', 'dba_filters', 'dba_draft_ad', 'dba_publish_ad', 'dba_my_ads', 'dba_ad_action', 'dba_messages'],
+        },
+        {
+          key: 'nordic_vintage_hunt',
+          scope: 'local',
+          category: 'local',
+          promptName: 'nordic_vintage_hunt',
+          skillSlug: 'nordisk-fund',
+          badge: 'Lokalt + offentligt · /nordic_vintage_hunt',
+          title: 'Nordisk fundjagt (Tradera SE + DBA)',
+          shortDesc: 'Sammenligner svenske Tradera-salgspriser (SEK → DKK) med DBA & Bruun Rasmussen.',
+          chain: 'tradera_sold_prices → tradera_search → dba_price_check → auktion_search',
+          sub: 'Finder kup i svag svensk krone på Tradera op mod DBA, GulogGratis og Bruun Rasmussen — automatisk omregnet med live ECB-kurs (og uden EU-told).',
+          steps: [
+            ['Svenske solgte priser i DKK', 'Henter faktiske solgte Tradera-priser (p25/median/p75) og aktive auktioner omregnet live fra SEK til DKK.'],
+            ['Danske privat- & auktionspriser', 'Sammenligner med DBA p25–median–p75, GulogGratis og Bruun Rasmussen-vurderinger (+25 % salær).'],
+            ['Klart maksbud i DKK', 'Indregner fragt fra Sverige (ingen EU-told), så du kender dit præcise loft før du byder.'],
+          ],
+          examplePrompt: 'Kør en Nordisk fundjagt på "PH 5 lampe": sammenlign solgte Tradera-priser i DKK med DBA og Bruun Rasmussen.',
+          tools: ['dk_status', 'tradera_sold_prices', 'tradera_search', 'dba_price_check', 'dba_search', 'gg_search', 'auktion_search', 'priser_search'],
+        },
+        {
+          key: 'community_and_group_digest',
+          scope: 'local',
+          category: 'local',
+          promptName: 'community_and_group_digest',
+          skillSlug: 'gruppebrief',
+          badge: 'Lokalt + offentligt · /community_and_group_digest',
+          title: 'Gruppebrief (Oase + Theta)',
+          shortDesc: 'Roligt, skrivebeskyttet overblik over krypterede Oase-rum & Theta-grupper med vejr & kalender.',
+          chain: 'oase_list_spaces → oase_list_posts → theta_feed → theta_events → dk_weather',
+          sub: 'Samler åbne afstemninger, kommende events, ulæste tråde og tilmeldinger på tværs af krypterede Oase-rum og Theta i ét roligt overblik — helt skrivebeskyttet.',
+          steps: [
+            ['Krypterede Oase-rum', 'Dekrypterer seneste opslag, afstemninger, opgaver og chattråde lokalt med dine egne Oase-nøgler.'],
+            ['Theta-grupper & notifikationer', 'Tjekker dit Theta-feed, kommende begivenheder og ulæste beskeder lokalt.'],
+            ['Kalender & vejr', 'Kobler kommende arrangementer med danske helligdage og 3-dages DMI-vejr — poster aldrig automatisk.'],
+          ],
+          examplePrompt: 'Giv mig et Gruppebrief på tværs af mine Oase-rum og Theta-grupper med åbne afstemninger og kommende events.',
+          tools: ['dk_status', 'oase_list_spaces', 'oase_list_posts', 'oase_get_messages', 'theta_feed', 'theta_notifications', 'theta_events', 'dk_holidays', 'dk_weather'],
         },
       ],
     },
@@ -3585,6 +3890,26 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
     cvr: { da: ssrCvrSubDa, en: ssrCvrSubEn },
     news: { da: ssrNewsSubDa, en: ssrNewsSubEn },
   };
+
+  // Hidden seasonal schedule selects the currently relevant Featured Flow(s) without exposing raw MM-DD dates
+  const seasonalPicks = pickSeasonalFlows(
+    c.workflows.map((w) => w.key),
+    opts.now,
+    3,
+  );
+  const seasonalPayload = seasonalPicks.map((p) => ({
+    key: p.key,
+    tagEn: p.window.tagEn,
+    tagDa: p.window.tagDa,
+    reasonEn: p.window.reasonEn,
+    reasonDa: p.window.reasonDa,
+  }));
+  const primaryPick = seasonalPicks[0];
+  const primaryFlow = primaryPick ? c.workflows.find((w) => w.key === primaryPick.key) : undefined;
+  const secondaryPicks = seasonalPicks
+    .slice(1)
+    .map((p) => ({ pick: p, flow: c.workflows.find((w) => w.key === p.key) }))
+    .filter((x): x is { pick: (typeof seasonalPicks)[number]; flow: WorkflowCopy } => Boolean(x.flow));
 
   const statLoc = lang === 'da' ? 'da-DK' : 'en-GB';
   const ssrCallsVal = statsSnap ? statsSnap.counters.totalToolCalls.toLocaleString(statLoc) : '—';
@@ -4951,6 +5276,133 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
     .demo-out.fresh { animation: outReveal .32s cubic-bezier(.16,1,.3,1) both; }
 
     /* Ready-made Flows & Skills */
+    .flow-featured {
+      margin: 0 0 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .flow-feat-card {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px 20px;
+      align-items: center;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--ink);
+      border-radius: 14px;
+      padding: 20px 22px;
+      text-align: left;
+      font-family: inherit;
+      color: var(--ink);
+      cursor: pointer;
+      transition: transform .22s cubic-bezier(.16,1,.3,1), box-shadow .22s ease, border-color .22s ease;
+    }
+    .flow-feat-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 26px rgba(20, 20, 19, 0.08);
+    }
+    .flow-feat-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .flow-feat-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .flow-feat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(217, 56, 41, 0.09);
+      color: #b5271a;
+      font-weight: 600;
+    }
+    .flow-feat-pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #d93829;
+      flex-shrink: 0;
+    }
+    .flow-feat-title {
+      font-weight: 700;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .flow-feat-reason {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.48;
+      max-width: 66ch;
+    }
+    .flow-feat-chain {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink);
+      opacity: 0.72;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .flow-feat-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .flow-feat-also {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .flow-feat-also-label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .flow-feat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color .18s ease, background .18s ease;
+    }
+    .flow-feat-chip:hover { border-color: var(--ink); background: var(--surface-soft); }
+    .flow-feat-chip-tag { color: var(--muted); font-size: 11.5px; }
+    @media (max-width: 720px) {
+      .flow-feat-card { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+      .flow-feat-cta { justify-self: start; }
+    }
     .flow-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -6957,6 +7409,41 @@ ${pubTilesHtml}
       <div class="section-kicker" data-i18n="flowsKicker">${c.flowsKicker}</div>
       <h2 data-i18n="flowsH2">${c.flowsH2}</h2>
       <p class="section-sub" data-i18n="flowsSub">${c.flowsSub}</p>
+      <div class="flow-featured" id="flowFeatured">
+        ${
+          primaryPick && primaryFlow
+            ? `
+        <button class="flow-feat-card" type="button" data-workflow="${escapeHtml(primaryFlow.key)}" data-featured-primary="${escapeHtml(primaryFlow.key)}">
+          <div class="flow-feat-main">
+            <div class="flow-feat-head">
+              <span class="flow-feat-pill">${escapeHtml(lang === 'da' ? `Aktuel nu · ${primaryPick.window.tagDa}` : `Featured now · ${primaryPick.window.tagEn}`)}</span>
+              <span>/${escapeHtml(primaryFlow.promptName)}</span>
+            </div>
+            <div class="flow-feat-title">${escapeHtml(primaryFlow.title)}</div>
+            <div class="flow-feat-reason">${escapeHtml(lang === 'da' ? primaryPick.window.reasonDa : primaryPick.window.reasonEn)}</div>
+            <div class="flow-feat-chain">${escapeHtml(primaryFlow.chain)}</div>
+          </div>
+          <span class="flow-feat-cta">${lang === 'da' ? 'Åbn flow →' : 'Open flow →'}</span>
+        </button>${
+                secondaryPicks.length
+                  ? `
+        <div class="flow-feat-also">
+          <span class="flow-feat-also-label">${lang === 'da' ? 'Også aktuel nu:' : 'Also timely:'}</span>
+          ${secondaryPicks
+            .map(
+              ({ pick, flow }) => `
+          <button class="flow-feat-chip" type="button" data-workflow="${escapeHtml(flow.key)}">
+            <span>${escapeHtml(flow.title)}</span>
+            <span class="flow-feat-chip-tag">· ${escapeHtml(lang === 'da' ? pick.window.tagDa : pick.window.tagEn)}</span>
+          </button>`,
+            )
+            .join('')}
+        </div>`
+                  : ''
+              }`
+            : ''
+        }
+      </div>
       <div class="svc-filters" id="flowFilters" role="tablist" aria-label="${escapeHtml(c.flowFilterAria)}">
         ${(
           [
@@ -7360,6 +7847,7 @@ ${pubTilesHtml}
     const PUB_TOOL_COUNTS = ${safeJsonForScript(pubToolCounts)};
     const INITIAL_STAGE = ${safeJsonForScript(initialStagePayload)};
     const INITIAL_HORIZON = ${safeJsonForScript(initialHorizonPayload)};
+    const SEASONAL_PICKS = ${safeJsonForScript(seasonalPayload)};
     const hzSubs = Object.assign({}, INITIAL_HORIZON);
     const toolCache = new Map();
     let LANG = ${safeJsonForScript(lang)};
@@ -7965,6 +8453,8 @@ ${pubTilesHtml}
       if (typeof renderBuilder === 'function') renderBuilder(false);
       else if (typeof renderClientSetup === 'function') renderClientSetup();
       if (typeof renderHorizonSubs === 'function') renderHorizonSubs();
+      if (typeof renderFeaturedWorkflow === 'function') renderFeaturedWorkflow();
+      if (typeof renderWorkflowGrid === 'function') renderWorkflowGrid();
       const prevBtn = document.getElementById('hzPrevBtn');
       const nextBtn = document.getElementById('hzNextBtn');
       if (prevBtn && dict.hzPrevAria) prevBtn.setAttribute('aria-label', dict.hzPrevAria);
@@ -8015,6 +8505,85 @@ ${pubTilesHtml}
         el.setAttribute('aria-selected', on ? 'true' : 'false');
       });
       renderWorkflowGrid();
+    }
+
+    function renderFeaturedWorkflow() {
+      const box = document.getElementById('flowFeatured');
+      const all = (COPY[LANG] && COPY[LANG].workflows) || [];
+      if (!box || !Array.isArray(SEASONAL_PICKS) || !SEASONAL_PICKS.length || !all.length) return;
+      const byKey = new Map(all.map((w) => [w.key, w]));
+      const primary = SEASONAL_PICKS[0];
+      const primaryFlow = primary ? byKey.get(primary.key) : null;
+      if (!primary || !primaryFlow) return;
+      box.textContent = '';
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'flow-feat-card';
+      card.setAttribute('data-workflow', primaryFlow.key);
+      card.setAttribute('data-featured-primary', primaryFlow.key);
+
+      const main = document.createElement('div');
+      main.className = 'flow-feat-main';
+      const head = document.createElement('div');
+      head.className = 'flow-feat-head';
+      const pill = document.createElement('span');
+      pill.className = 'flow-feat-pill';
+      pill.textContent = LANG === 'da' ? 'Aktuel nu · ' + primary.tagDa : 'Featured now · ' + primary.tagEn;
+      const slash = document.createElement('span');
+      slash.textContent = '/' + primaryFlow.promptName;
+      head.appendChild(pill);
+      head.appendChild(slash);
+
+      const title = document.createElement('div');
+      title.className = 'flow-feat-title';
+      title.textContent = primaryFlow.title;
+      const reason = document.createElement('div');
+      reason.className = 'flow-feat-reason';
+      reason.textContent = LANG === 'da' ? primary.reasonDa : primary.reasonEn;
+      const chain = document.createElement('div');
+      chain.className = 'flow-feat-chain';
+      chain.textContent = primaryFlow.chain;
+
+      main.appendChild(head);
+      main.appendChild(title);
+      main.appendChild(reason);
+      main.appendChild(chain);
+
+      const cta = document.createElement('span');
+      cta.className = 'flow-feat-cta';
+      cta.textContent = LANG === 'da' ? 'Åbn flow →' : 'Open flow →';
+
+      card.appendChild(main);
+      card.appendChild(cta);
+      box.appendChild(card);
+
+      const extras = SEASONAL_PICKS.slice(1)
+        .map((p) => ({ pick: p, flow: byKey.get(p.key) }))
+        .filter((x) => Boolean(x.flow));
+      if (extras.length) {
+        const also = document.createElement('div');
+        also.className = 'flow-feat-also';
+        const lbl = document.createElement('span');
+        lbl.className = 'flow-feat-also-label';
+        lbl.textContent = LANG === 'da' ? 'Også aktuel nu:' : 'Also timely:';
+        also.appendChild(lbl);
+        extras.forEach(({ pick, flow }) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'flow-feat-chip';
+          chip.setAttribute('data-workflow', flow.key);
+          const t = document.createElement('span');
+          t.textContent = flow.title;
+          const tag = document.createElement('span');
+          tag.className = 'flow-feat-chip-tag';
+          tag.textContent = '· ' + (LANG === 'da' ? pick.tagDa : pick.tagEn);
+          chip.appendChild(t);
+          chip.appendChild(tag);
+          also.appendChild(chip);
+        });
+        box.appendChild(also);
+      }
     }
 
     function renderWorkflowGrid() {

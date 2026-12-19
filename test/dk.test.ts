@@ -123,6 +123,7 @@ import { UdbudClient } from '../src/modules/udbud/client.js';
 import { UdinaturenClient } from '../src/modules/udinaturen/client.js';
 import { buildServerEntry, mergeDesktopConfig } from '../src/setup.js';
 import { DenmarkPulseService, PUBLIC_TOOL_TO_MODULE, PublicStatsStore } from '../src/stats.js';
+import { getCopenhagenMmDd, isDateInSeasonWindow, pickSeasonalFlows, WORKFLOW_SEASONS } from '../src/ui/flow-seasons.js';
 import { renderLandingHtml } from '../src/ui/landing.js';
 import { createLocalSetupApp } from '../src/ui/local-setup.js';
 
@@ -621,7 +622,7 @@ test('public HTTP server exposes all 66 zero-PII Danish tools and blocks persona
     assert.equal(discovery.tools.length, 66);
     assert.equal(discovery.compactEndpoint, '/mcp/compact');
     assert.deepEqual(discovery.bundles, Object.keys(PUBLIC_BUNDLES));
-    assert.equal(discovery.prompts.length, 24);
+    assert.equal(discovery.prompts.length, 30);
     for (const expectedPrompt of [
       'home_check',
       'used_car_check',
@@ -639,11 +640,25 @@ test('public HTTP server exposes all 66 zero-PII Danish tools and blocks persona
       'political_fact_brief',
       'road_and_island_trip',
       'foraging_and_wildlife',
+      'sale_deal_check',
+      'phone_deal_check',
+      'ev_buyer_check',
+      'summerhouse_check',
+      'local_community_pulse',
+      'winter_swim_check',
       'sell_item',
     ]) {
       assert.ok(discovery.prompts.includes(expectedPrompt), `missing public prompt ${expectedPrompt}`);
     }
-    for (const localOnly of ['family_dinner_shop', 'budget_audit', 'kids_week_prep', 'declutter_and_sell', 'crosslist_and_sync']) {
+    for (const localOnly of [
+      'family_dinner_shop',
+      'budget_audit',
+      'kids_week_prep',
+      'declutter_and_sell',
+      'crosslist_and_sync',
+      'nordic_vintage_hunt',
+      'community_and_group_digest',
+    ]) {
       assert.ok(!discovery.prompts.includes(localOnly), `public discovery must not include local prompt ${localOnly}`);
     }
 
@@ -756,7 +771,7 @@ test('public HTTP server exposes all 66 zero-PII Danish tools and blocks persona
     for (const expected of discovery.prompts) {
       assert.match(promptsBody, new RegExp(`"${expected}"`), `missing public prompt ${expected}`);
     }
-    assert.doesNotMatch(promptsBody, /family_dinner_shop|budget_audit|kids_week_prep|declutter_and_sell|crosslist_and_sync/);
+    assert.doesNotMatch(promptsBody, /family_dinner_shop|budget_audit|kids_week_prep|declutter_and_sell|crosslist_and_sync|nordic_vintage_hunt|community_and_group_digest/);
 
     // Verify background hydration header is NOT counted, while /install.sh IS counted
     const bgRes = await fetch(`${base}/mcp`, {
@@ -783,7 +798,7 @@ test('health probes cover all 34 public modules with valid registered tools and 
   const publicTools = new Set(await listPublicToolNames());
   assert.equal(publicTools.size, 66);
   const publicPrompts = await listPublicPromptNames();
-  assert.equal(publicPrompts.length, 24);
+  assert.equal(publicPrompts.length, 30);
   assert.equal(PUBLIC_PROBES.length, 34);
   assert.equal(PUBLIC_PROBES.filter((p) => p.tier === 'official').length, 24);
   assert.equal(PUBLIC_PROBES.filter((p) => p.tier === 'commercial').length, 10);
@@ -1257,7 +1272,7 @@ test('BoligClient parses postcode rental medians and fetches live mortgage rates
   assert.equal(est.totalWithExpenseNetDkk, est.netMonthlyDkk + 3500);
 });
 
-test('all 30 portable SKILL.md files exist with valid YAML frontmatter', () => {
+test('all 38 portable SKILL.md files exist with valid YAML frontmatter', () => {
   const slugs = [
     'boligtjek',
     'biltjek',
@@ -1282,6 +1297,14 @@ test('all 30 portable SKILL.md files exist with valid YAML frontmatter', () => {
     'politikbrief',
     'koeretur',
     'naturjagt',
+    'udsalgstjek',
+    'mobiltjek',
+    'elbilstjek',
+    'sommerhustjek',
+    'lokaltjek',
+    'vinterbadning',
+    'nordisk-fund',
+    'gruppebrief',
     'madplan-indkoeb',
     'oekonomitjek',
     'boerneuge',
@@ -1362,7 +1385,7 @@ test('web agent discovery endpoints, Markdown negotiation, Agent Skills SHA-256 
     const skillsIdx = (await skillsIdxRes.json()) as {
       skills: { name: string; type: string; url: string; digest: string; description: string }[];
     };
-    assert.equal(skillsIdx.skills.length, 30, 'should publish all 30 bundled skills');
+    assert.equal(skillsIdx.skills.length, 38, 'should publish all 38 bundled skills');
     for (const s of skillsIdx.skills) {
       assert.equal(s.type, 'skill-md');
       assert.match(s.url, /^https:\/\/dkmcp\.dk\/\.well-known\/agent-skills\/[a-z0-9-]+\/SKILL\.md$/);
@@ -3083,7 +3106,7 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
   await Promise.all([pubServer.connect(pubServerTx), pubClient.connect(pubClientTx)]);
   try {
     const pubPrompts = (await pubClient.listPrompts()).prompts.map((p) => p.name);
-    assert.equal(pubPrompts.length, 24);
+    assert.equal(pubPrompts.length, 30);
     const pubCases: [string, Record<string, string>, RegExp][] = [
       ['smart_buy_check', { item: 'Sony WH-1000XM5', foreignPrice: '€289' }, /priser_search.*priser_offers.*dba_price_check.*bibliotek_search.*dk_currency_convert/s],
       ['design_auction_hunt', { query: 'Wegner Y-stol', currency: 'EUR' }, /auktion_search.*dba_price_check.*dk_currency_convert/s],
@@ -3093,6 +3116,12 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
       ['political_fact_brief', { topic: 'boligskat', politician: 'Mette Frederiksen' }, /dk_news.*ft_search_cases.*ft_search_politicians.*dst_search_tables/s],
       ['road_and_island_trip', { destination: 'Samsø', fromArea: 'DK2' }, /broer_status.*dk_holidays.*dk_weather.*elpriser_today.*smiley_search/s],
       ['foraging_and_wildlife', { speciesOrArea: 'kantarel', place: 'Silkeborg' }, /arter_species.*arter_observations.*udinaturen_nearby.*dk_weather/s],
+      ['sale_deal_check', { item: 'LG C5 65 OLED', advertisedPrice: '9.999 kr.', store: 'Elgiganten' }, /priser_search.*priser_offers.*priser_mobil.*dba_price_check.*cvr_search/s],
+      ['phone_deal_check', { model: 'iPhone Duo 256 GB', currentPhone: 'iPhone 15 Pro 256 GB' }, /priser_mobil.*priser_search.*dba_price_check/s],
+      ['ev_buyer_check', { plateOrListing: 'AB12345', cityOrArea: '2300 København S' }, /bil_lookup.*dba_price_check.*elpriser_today.*nettarif_lookup/s],
+      ['summerhouse_check', { addressOrArea: 'Tisvildeleje' }, /bolig_bbr.*bolig_search.*bolig_mortgage_rates.*nettarif_lookup.*dk_sea_temp.*love_search/s],
+      ['local_community_pulse', { place: 'Aarhus' }, /dk_address_search.*theta_groups.*theta_events.*dk_weather.*svoemmehal_search/s],
+      ['winter_swim_check', { spot: 'Amager Strand' }, /dk_sea_temp.*dk_weather.*dk_pollen_aqi.*havne_search.*svoemmehal_search/s],
     ];
     for (const [name, args, pattern] of pubCases) {
       const res = await pubClient.getPrompt({ name, arguments: args });
@@ -3110,7 +3139,18 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
   await Promise.all([localServer.connect(locServerTx), locClient.connect(locClientTx)]);
   try {
     const locPrompts = (await locClient.listPrompts()).prompts.map((p) => p.name);
-    for (const expected of ['family_dinner_shop', 'budget_audit', 'kids_week_prep', 'declutter_and_sell', 'crosslist_and_sync', 'smart_buy_check']) {
+    for (const expected of [
+      'family_dinner_shop',
+      'budget_audit',
+      'kids_week_prep',
+      'declutter_and_sell',
+      'crosslist_and_sync',
+      'nordic_vintage_hunt',
+      'community_and_group_digest',
+      'smart_buy_check',
+      'sale_deal_check',
+      'phone_deal_check',
+    ]) {
       assert.ok(locPrompts.includes(expected), `missing local prompt ${expected}`);
     }
     const kidsRes = await locClient.getPrompt({ name: 'kids_week_prep', arguments: { place: 'Aarhus' } });
@@ -3129,12 +3169,26 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
     assert.match(crossText, /Sælg på tværs.*Vinted.*Facebook Marketplace.*dba_my_ads.*dba_ad_action/s);
     assert.match(crossText, /Focus on Mode B/);
 
-    const enLanding = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en' });
+    const nordicRes = await locClient.getPrompt({ name: 'nordic_vintage_hunt', arguments: { query: 'PH 5 lampe' } });
+    const nordicText = nordicRes.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    assert.match(nordicText, /tradera_sold_prices.*tradera_search.*dba_price_check.*auktion_search/s);
+
+    const groupRes = await locClient.getPrompt({ name: 'community_and_group_digest', arguments: { place: 'Odense' } });
+    const groupText = groupRes.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    assert.match(groupText, /oase_list_spaces.*oase_list_posts.*theta_feed.*dk_holidays.*dk_weather/s);
+
+    const enLanding = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en', now: new Date('2026-12-19T12:00:00Z') });
     assert.match(enLanding, /crosslist_and_sync/);
     assert.match(enLanding, /Cross-list &amp; sync sold items|Cross-list & sync sold items/);
-    const daLanding = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da' });
+    for (const key of ['sale_deal_check', 'phone_deal_check', 'ev_buyer_check', 'summerhouse_check', 'local_community_pulse', 'winter_swim_check', 'nordic_vintage_hunt', 'community_and_group_digest']) {
+      assert.ok(enLanding.includes(key), `missing ${key} in EN landing HTML`);
+    }
+    const daLanding = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da', now: new Date('2026-12-19T12:00:00Z') });
     assert.match(daLanding, /crosslist_and_sync/);
     assert.match(daLanding, /Sælg på tværs &amp; fjern solgte|Sælg på tværs & fjern solgte/);
+    for (const key of ['sale_deal_check', 'phone_deal_check', 'ev_buyer_check', 'summerhouse_check', 'local_community_pulse', 'winter_swim_check', 'nordic_vintage_hunt', 'community_and_group_digest']) {
+      assert.ok(daLanding.includes(key), `missing ${key} in DA landing HTML`);
+    }
   } finally {
     await locClient.close();
     await localServer.close();
@@ -4379,6 +4433,65 @@ test('priser_mobil parses all 8 Danish operators, compares against standalone re
   assert.equal(partialRes.offers[0]?.operator, 'callme');
   assert.match(partialRes.operatorErrors.telenor ?? '', /503/);
 });
+
+test('hidden seasonal schedule picks timely Danish flows year-round without leaking raw MM-DD dates to UI', () => {
+  // Year-wrap helper checks
+  assert.equal(isDateInSeasonWindow('12-19', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('12-31', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-01', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-25', '12-19', '01-25'), true);
+  assert.equal(isDateInSeasonWindow('01-26', '12-19', '01-25'), false);
+  assert.equal(isDateInSeasonWindow('12-18', '12-19', '01-25'), false);
+  assert.equal(isDateInSeasonWindow('03-15', '03-01', '04-15'), true);
+  assert.equal(isDateInSeasonWindow('04-16', '03-01', '04-15'), false);
+
+  const allKeys = Object.keys(WORKFLOW_SEASONS);
+  assert.equal(getCopenhagenMmDd(new Date('2026-12-19T12:00:00Z')), '12-19');
+
+  const seasonChecks: Array<[string, string, string, string, string]> = [
+    ['2026-12-19T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Post-Christmas &amp; January sales', 'Jule- &amp; januarudsalg'],
+    ['2027-01-10T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Post-Christmas &amp; January sales', 'Jule- &amp; januarudsalg'],
+    ['2026-02-05T12:00:00Z', 'home_energy_audit', 'winter_swim_check', 'Winter peak tariffs', 'Vinterens spidslast-tariffer'],
+    ['2026-03-20T12:00:00Z', 'home_check', 'ev_buyer_check', 'Spring housing market', 'Forårets boligmarked'],
+    ['2026-05-10T12:00:00Z', 'summerhouse_check', 'shelter_trip', 'Summerhouse peak season', 'Højsæson for sommerhuse'],
+    ['2026-06-22T12:00:00Z', 'sale_deal_check', 'sail_harbour_plan', 'Danish summer sales', 'Sommersalg i Danmark'],
+    ['2026-08-01T12:00:00Z', 'tenant_rights_check', 'moving_home_dk', 'Student housing &amp; leases', 'Studiestart &amp; lejebolig'],
+    ['2026-09-20T12:00:00Z', 'phone_deal_check', 'foraging_and_wildlife', 'Autumn phone launches', 'Efterårets nye mobiler'],
+    ['2026-10-18T12:00:00Z', 'smart_power_plan', 'local_community_pulse', 'Winter grid tariff active', 'Vintertarifferne er startet'],
+    ['2026-11-25T12:00:00Z', 'sale_deal_check', 'phone_deal_check', 'Black Week &amp; Christmas gifts', 'Black Week &amp; julegaver'],
+  ];
+
+  for (const [iso, expectedTop, expectedSecond, expectedTagEn, expectedTagDa] of seasonChecks) {
+    const now = new Date(iso);
+    const picks = pickSeasonalFlows(allKeys, now, 3);
+    assert.ok(picks.length >= 2, `expected at least 2 seasonal picks for ${iso}`);
+    assert.equal(picks[0]?.key, expectedTop, `wrong top seasonal pick for ${iso}`);
+    assert.ok(
+      picks.slice(1).some((p) => p.key === expectedSecond),
+      `expected ${expectedSecond} in secondary picks for ${iso}, got ${picks.map((p) => p.key).join(', ')}`,
+    );
+
+    const enHtml = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en', now });
+    assert.match(enHtml, /id="flowFeatured"/);
+    assert.match(enHtml, new RegExp(`data-workflow="${expectedTop}"`));
+    assert.ok(enHtml.includes(expectedTagEn), `missing EN seasonal tag "${expectedTagEn}" for ${iso}`);
+    assert.doesNotMatch(enHtml, /"start":\s*"12-19"|"end":\s*"01-25"/, 'raw seasonal MM-DD dates must stay hidden from landing HTML');
+
+    const daHtml = renderLandingHtml({ version: '1.0.0', lang: 'da', explicitLang: 'da', now });
+    assert.match(daHtml, /id="flowFeatured"/);
+    assert.ok(daHtml.includes(expectedTagDa), `missing DA seasonal tag "${expectedTagDa}" for ${iso}`);
+    assert.doesNotMatch(daHtml, /"start":\s*"12-19"|"end":\s*"01-25"/, 'raw seasonal MM-DD dates must stay hidden from Danish landing HTML');
+  }
+
+  // Every calendar day of a full leap year resolves at least 1 featured flow
+  for (let m = 0; m < 12; m++) {
+    for (let d = 1; d <= 28; d++) {
+      const picks = pickSeasonalFlows(allKeys, new Date(Date.UTC(2026, m, d, 12, 0, 0)), 3);
+      assert.ok(picks.length >= 1, `no seasonal flow matched for 2026-${m + 1}-${d}`);
+    }
+  }
+});
+
 
 
 
