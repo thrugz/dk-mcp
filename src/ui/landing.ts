@@ -605,7 +605,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       flowsKicker: 'Built-in MCP prompts & portable agent skills',
       flowsH2: 'Ready-made Danish flows',
       flowsSub:
-        'The real value isn’t 65 isolated tools — it’s chaining them together. All 23 public flows are built into dkmcp.dk/mcp as MCP prompts and ship as portable SKILL.md files.',
+        'The real value isn’t 66 isolated tools — it’s chaining them together. All 23 public flows are built into dkmcp.dk/mcp as MCP prompts and ship as portable SKILL.md files.',
       flowsFooterHtml:
         'Using Claude Code, Cursor, or Antigravity? Browse all 30 portable <code>SKILL.md</code> files in <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
       flowFilterAria: 'Filter Danish flows by category',
@@ -701,7 +701,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       demoCalling: 'Fetching',
       servicesH2: '2. Add personal accounts — 100% local',
       servicesSub: 'Optional: connect Bank, Aula, Holdsport, Nemlig, Theta, Oase, Tradera, Facebook Marketplace, or DBA selling. Everything stays on your own machine.',
-      pubTag: 'Hosted · 34 modules · 65 tools · 23 flows',
+      pubTag: 'Hosted · 34 modules · 66 tools · 23 flows',
       pubH3: 'Public Danish data',
       pubSub: 'Read-only, stateless, no account needed.',
       catAll: 'All',
@@ -745,7 +745,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       techCliLabel: 'Claude Code CLI',
       techJsonLabel: 'Cursor / VS Code / MCP JSON',
       techBudgetNote:
-        'Context-polite by design: public /mcp exposes 65 tools across 34 modules (≤4 per module). Pick only what you use above for a tailored ?services=… URL, choose a lean bundle (/mcp/everyday, /mcp/shopping, /mcp/home, /mcp/nature, /mcp/legal, /mcp/civic), or use the 2-tool compact router (/mcp/compact, ~430 tokens). Locally, unconfigured personal modules are auto-skipped (or set DK_MODE=compact).',
+        'Context-polite by design: public /mcp exposes 66 tools across 34 modules (≤4 per module). Pick only what you use above for a tailored ?services=… URL, choose a lean bundle (/mcp/everyday, /mcp/shopping, /mcp/home, /mcp/nature, /mcp/legal, /mcp/civic), or use the 2-tool compact router (/mcp/compact, ~430 tokens). Locally, unconfigured personal modules are auto-skipped (or set DK_MODE=compact).',
       techProtoNote: 'Protocol: MCP Streamable HTTP (hosted) and stdio (local). Per-IP rate limiting, zero cookies, MIT licensed.',
       wizH2: '1. Choose your DK-MCP edition',
       wizSub: 'Go all-in with all 34 Danish sources, or hand-pick only what you need — you can always come back and adjust.',
@@ -755,9 +755,9 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       wizBack: '← Back',
       wizEditModules: 'Edit modules',
       wizFullTitle: 'Full',
-      wizFullDesc: 'All 65 tools directly',
+      wizFullDesc: 'All 66 tools directly',
       wizFullCost: '~14.6K tok',
-      wizFullTip: 'Exposes all 65 tools directly with zero router overhead. Can crowd smaller ChatGPT or Claude windows.',
+      wizFullTip: 'Exposes all 66 tools directly with zero router overhead. Can crowd smaller ChatGPT or Claude windows.',
       wizFullCta: 'Get link →',
       wizCompactTitle: 'Compact',
       wizCompactBadge: 'Recommended',
@@ -772,7 +772,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       wizCustomCta: 'Select modules →',
       wizCustomContinue: 'Get link & guide →',
       wizGuideLabel: 'Setup guide',
-      wizBadgeFull: 'Full · 65 tools',
+      wizBadgeFull: 'Full · 66 tools',
       wizBadgeCompact: 'Compact · 34 modules',
       wizBadgeCustom: 'Custom',
       builderStep1: 'Pick what you use',
@@ -851,7 +851,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       svcSvoemName: 'Svømmehaller',
       svcSvoemDesc: '104+ Danish pools, facilities, prices & live SvømKBH hours',
       svcPriserName: 'Danske Priser',
-      svcPriserDesc: 'Prisjagt (incl. Proshop), Komplett, Elgiganten & Power in DKK',
+      svcPriserDesc: 'Prisjagt, Komplett, Elgiganten, Power & Danish mobile operators in DKK',
       svcUdinaturenName: 'Udinaturen & Shelters',
       svcUdinaturenDesc: '1,850+ shelters, campfires, tent sites, Blue Flag beaches & outdoor spots',
       svcArterName: 'Arter & Svampeatlas',
@@ -919,7 +919,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       quietNodText:
         'Your blocker hid the share buttons, and we respect that. If you ever want to pass this along, grab the plain link.',
       ogImageAlt:
-        'DK-MCP — Everyday Denmark, connected. 34 public Danish MCP modules (65 tools) + 100% local personal mode.',
+        'DK-MCP — Everyday Denmark, connected. 34 public Danish MCP modules (66 tools) + 100% local personal mode.',
       seoKeywords:
         'DK-MCP, Denmark MCP server, Danish AI tools, ChatGPT Denmark, Claude MCP Denmark, Elpriser API, Boligsiden BBR, Motorregister nummerplade, Udinaturen shelters, FindSmiley, Domsdatabasen, Statstidende, Medicin.dk, Bibliotek.dk, CVR register, DMI weather, Retsinformation, DBA, Aula, Skarnlabs',
       euHeroPill: 'EU-hosted · GDPR',
@@ -1128,16 +1128,16 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           tools: ['svoemmehal_search', 'svoemmehal_info'],
         },
         priser: {
-          badge: 'Hosted · Prisjagt · Komplett · Elgiganten · Power',
-          title: 'Danish Retail & Electronics Prices (Danske Priser)',
-          sub: 'Compare live DKK prices and stock across Prisjagt.dk (100+ Danish shops including Proshop, CompuMail, Føniks & CDON), Komplett.dk (official UCP catalog), Elgiganten.dk, and Power.dk.',
+          badge: 'Hosted · Prisjagt · Komplett · Elgiganten · Power · Danish Telcos',
+          title: 'Danish Retail, Electronics & Mobile-Operator Prices (Danske Priser)',
+          sub: 'Compare live DKK prices and stock across Prisjagt.dk (100+ Danish shops including Proshop, CompuMail, Føniks & CDON), Komplett.dk (official UCP catalog), Elgiganten.dk, Power.dk, plus live Danish mobile-operator phone + plan minimum totals across Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore & OiSTER.',
           steps: [
             ['Connect once', `Add ${mcpUrl} to your AI assistant.`],
-            ['Compare prices in one call', 'Ask: "Find de bedste danske priser på en RTX 5060 gaming-laptop på Prisjagt, Komplett, Elgiganten og Power."'],
-            ['Inspect every shop offer', 'Calls priser_offers on any Prisjagt product to compare Proshop, Komplett, Elgiganten, shipping & stock side-by-side.'],
+            ['Compare retail & shop offers', 'Ask: "Find de bedste danske priser på en RTX 5060 gaming-laptop på Prisjagt, Komplett, Elgiganten og Power."'],
+            ['Compare phones with mobile plans', 'Calls priser_mobil to compare live phone + subscription + binding minimum total ("mindstepris") across all 8 Danish operators vs. no-plan retail.'],
           ],
           code: mcpUrl,
-          tools: ['priser_search', 'priser_offers', 'priser_product'],
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil'],
         },
         cvr: {
           badge: 'Hosted · Erhvervsstyrelsen',
@@ -1746,16 +1746,16 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           skillSlug: 'koebstjek',
           badge: 'Hosted MCP Prompt · /smart_buy_check',
           title: 'Smart buy check (Købstjek)',
-          shortDesc: 'New Danish retail prices vs. DBA/GulogGratis used value, free library loans & ECB currency.',
-          chain: 'priser_search → priser_offers → dba_price_check → bibliotek_search → dk_currency_convert',
-          sub: 'Compare live Danish shop offers (Prisjagt, Komplett, Elgiganten, Power) against second-hand market medians, foreign prices in DKK, and free library borrowing.',
+          shortDesc: 'New Danish retail & mobile-plan prices vs. DBA/GulogGratis used value, free library loans & ECB currency.',
+          chain: 'priser_search → priser_offers / priser_mobil → dba_price_check → bibliotek_search → dk_currency_convert',
+          sub: 'Compare live Danish shop offers (Prisjagt, Komplett, Elgiganten, Power) and mobile-operator minimum totals against second-hand market medians, foreign prices in DKK, and free library borrowing.',
           steps: [
-            ['Best new Danish price', 'Checks Prisjagt.dk (100+ stores), Komplett, Elgiganten & Power for lowest in-stock total incl. shipping.'],
+            ['Best new Danish price (or phone + plan)', 'Checks Prisjagt.dk (100+ stores), Komplett, Elgiganten, Power, and all 8 Danish mobile operators for lowest in-stock total incl. shipping & binding.'],
             ['Used market savings', 'Benchmarks DBA p25–median–p75 and GulogGratis listings to quantify real second-hand savings.'],
             ['Borrow or convert currency', 'Checks Bibliotek.dk/eReolen for books/games/films and converts EUR/USD/SEK webshop prices via ECB rates.'],
           ],
           examplePrompt: 'Run a Købstjek on Sony WH-1000XM5 — compare cheapest Danish retail store, used price on DBA, and €289 from Germany.',
-          tools: ['priser_search', 'priser_offers', 'priser_product', 'dba_price_check', 'gg_search', 'bibliotek_search', 'dk_currency_convert', 'cvr_search'],
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil', 'dba_price_check', 'gg_search', 'bibliotek_search', 'dk_currency_convert', 'cvr_search'],
         },
         {
           key: 'design_auction_hunt',
@@ -2049,7 +2049,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       flowsKicker: 'Indbyggede MCP-prompts & bærbare agent-skills',
       flowsH2: 'Færdige danske flows',
       flowsSub:
-        'Den virkelige værdi er ikke 65 enkelte værktøjer — det er at kæde dem sammen. Alle 23 offentlige flows er indbygget direkte i dkmcp.dk/mcp som MCP-prompts og følger med som SKILL.md-filer.',
+        'Den virkelige værdi er ikke 66 enkelte værktøjer — det er at kæde dem sammen. Alle 23 offentlige flows er indbygget direkte i dkmcp.dk/mcp som MCP-prompts og følger med som SKILL.md-filer.',
       flowsFooterHtml:
         'Bruger du Claude Code, Cursor eller Antigravity? Se alle 30 bærbare <code>SKILL.md</code>-filer på <a href="https://github.com/thrugz/dk-mcp/tree/main/skills" target="_blank" rel="noopener">github.com/thrugz/dk-mcp/skills →</a>',
       flowFilterAria: 'Filtrér danske flows efter kategori',
@@ -2145,7 +2145,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       demoCalling: 'Henter',
       servicesH2: '2. Tilføj personlige konti — 100 % lokalt',
       servicesSub: 'Valgfrit: kobl Bank, Aula, Holdsport, Nemlig, Theta, Oase, Tradera, Facebook Marketplace eller DBA-salg på. Alt forbliver på din egen maskine.',
-      pubTag: 'Hostet · 34 moduler · 65 værktøjer · 23 flows',
+      pubTag: 'Hostet · 34 moduler · 66 værktøjer · 23 flows',
       pubH3: 'Offentlige danske data',
       pubSub: 'Skrivebeskyttet, uden konto og uden cookies.',
       catAll: 'Alle',
@@ -2189,7 +2189,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       techCliLabel: 'Claude Code CLI',
       techJsonLabel: 'Cursor / VS Code / MCP JSON',
       techBudgetNote:
-        'Høflig mod din AI’s kontekst: offentlig /mcp rummer 65 værktøjer på tværs af 34 moduler (≤4 pr. modul). Vælg kun det du bruger ovenfor for en skræddersyet ?services=…-URL, vælg en temapakke (/mcp/everyday, /mcp/shopping, /mcp/home, /mcp/nature, /mcp/legal, /mcp/civic), eller brug 2-værktøjs kompakt-routeren (/mcp/compact, ~430 tokens). Lokalt springes uopsatte private moduler automatisk over (eller brug DK_MODE=compact).',
+        'Høflig mod din AI’s kontekst: offentlig /mcp rummer 66 værktøjer på tværs af 34 moduler (≤4 pr. modul). Vælg kun det du bruger ovenfor for en skræddersyet ?services=…-URL, vælg en temapakke (/mcp/everyday, /mcp/shopping, /mcp/home, /mcp/nature, /mcp/legal, /mcp/civic), eller brug 2-værktøjs kompakt-routeren (/mcp/compact, ~430 tokens). Lokalt springes uopsatte private moduler automatisk over (eller brug DK_MODE=compact).',
       techProtoNote: 'Protokol: MCP Streamable HTTP (hostet) og stdio (lokalt). Rate limiting pr. IP, ingen cookies, MIT-licens.',
       wizH2: '1. Vælg DK-MCP-udgave',
       wizSub: 'Gå all-in med alle 34 danske kilder, eller håndpluk kun det du bruger — du kan altid vende tilbage og ændre valg.',
@@ -2199,9 +2199,9 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       wizBack: '← Tilbage',
       wizEditModules: 'Redigér moduler',
       wizFullTitle: 'Fuld',
-      wizFullDesc: 'Alle 65 værktøjer direkte',
+      wizFullDesc: 'Alle 66 værktøjer direkte',
       wizFullCost: '~14,6K tok',
-      wizFullTip: 'Giver alle 65 værktøjer direkte uden ekstra opslag. Kan fylde meget i mindre ChatGPT- eller Claude-vinduer.',
+      wizFullTip: 'Giver alle 66 værktøjer direkte uden ekstra opslag. Kan fylde meget i mindre ChatGPT- eller Claude-vinduer.',
       wizFullCta: 'Få link →',
       wizCompactTitle: 'Kompakt',
       wizCompactBadge: 'Anbefalet',
@@ -2216,7 +2216,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       wizCustomCta: 'Vælg moduler →',
       wizCustomContinue: 'Få link & guide →',
       wizGuideLabel: 'Opsætningsguide',
-      wizBadgeFull: 'Fuld · 65 værktøjer',
+      wizBadgeFull: 'Fuld · 66 værktøjer',
       wizBadgeCompact: 'Kompakt · 34 moduler',
       wizBadgeCustom: 'Tilpasset',
       builderStep1: 'Vælg hvad du bruger',
@@ -2295,7 +2295,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       svcSvoemName: 'Svømmehaller',
       svcSvoemDesc: '104+ danske svømmehaller, bassiner, priser & live SvømKBH-tider',
       svcPriserName: 'Danske Priser',
-      svcPriserDesc: 'Prisjagt (inkl. Proshop), Komplett, Elgiganten & Power i DKK',
+      svcPriserDesc: 'Prisjagt, Komplett, Elgiganten, Power & danske teleselskaber i DKK',
       svcUdinaturenName: 'Udinaturen & shelters',
       svcUdinaturenDesc: '1.850+ shelters, bålpladser, teltpladser, Blå Flag-strande & friluftsliv',
       svcArterName: 'Arter & Svampeatlas',
@@ -2363,7 +2363,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       quietNodText:
         'Din blocker skjulte deleknapperne, og den slags respekterer vi. Vil du alligevel sende siden videre, ligger linket lige her.',
       ogImageAlt:
-        'DK-MCP — Hverdagens Danmark, forbundet. 34 åbne danske MCP-moduler (65 værktøjer) + 100 % lokal privat tilstand.',
+        'DK-MCP — Hverdagens Danmark, forbundet. 34 åbne danske MCP-moduler (66 værktøjer) + 100 % lokal privat tilstand.',
       seoKeywords:
         'DK-MCP, dansk MCP-server, danske AI-værktøjer, ChatGPT Danmark, Claude MCP Danmark, elpriser, Boligsiden BBR, Motorregister nummerplade, Udinaturen shelters, FindSmiley, Domsdatabasen, Statstidende, Medicin.dk, Bibliotek.dk, CVR-register, DMI vejr, Retsinformation, DBA, Aula, Skarnlabs',
       euHeroPill: 'EU-hostet · GDPR',
@@ -2572,16 +2572,16 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           tools: ['svoemmehal_search', 'svoemmehal_info'],
         },
         priser: {
-          badge: 'Hostet · Prisjagt · Komplett · Elgiganten · Power',
-          title: 'Danske Priser (Elektronik & detail)',
-          sub: 'Sammenlign live priser i DKK og lagerstatus på tværs af Prisjagt.dk (100+ danske butikker inkl. Proshop, CompuMail, Føniks & CDON), Komplett.dk (officielt UCP-katalog), Elgiganten.dk og Power.dk.',
+          badge: 'Hostet · Prisjagt · Komplett · Elgiganten · Power · Teleselskaber',
+          title: 'Danske Priser (Elektronik, detail & mobil med abonnement)',
+          sub: 'Sammenlign live priser i DKK og lagerstatus på tværs af Prisjagt.dk (100+ danske butikker inkl. Proshop, CompuMail, Føniks & CDON), Komplett.dk (officielt UCP-katalog), Elgiganten.dk, Power.dk samt live mindstepriser hos Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore og OiSTER.',
           steps: [
             ['Forbind én gang', `Tilføj ${mcpUrl} til din AI-assistent.`],
-            ['Sammenlign i ét opslag', 'Spørg: "Find de bedste danske priser på en RTX 5060 gaming-laptop på Prisjagt, Komplett, Elgiganten og Power."'],
-            ['Se alle butikstilbud', 'Kalder priser_offers på et Prisjagt-produkt og sammenligner Proshop, Komplett, Elgiganten, fragt og lagerstatus side om side.'],
+            ['Sammenlign butikker i ét opslag', 'Spørg: "Find de bedste danske priser på en RTX 5060 gaming-laptop på Prisjagt, Komplett, Elgiganten og Power."'],
+            ['Sammenlign mobil med abonnement', 'Kalder priser_mobil og sammenligner live mobilpris, abonnement, binding og mindstepris på tværs af 8 danske teleselskaber op mod kontantkøb uden abonnement.'],
           ],
           code: mcpUrl,
-          tools: ['priser_search', 'priser_offers', 'priser_product'],
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil'],
         },
         cvr: {
           badge: 'Hostet · Erhvervsstyrelsen',
@@ -3190,16 +3190,16 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           skillSlug: 'koebstjek',
           badge: 'Hostet MCP-prompt · /smart_buy_check',
           title: 'Købstjek (ny vs. brugt vs. lån)',
-          shortDesc: 'Danske butikspriser op mod DBA/GulogGratis brugtpris, gratis bibliotekslån & ECB-valuta.',
-          chain: 'priser_search → priser_offers → dba_price_check → bibliotek_search → dk_currency_convert',
-          sub: 'Sammenligner live danske priser (Prisjagt, Komplett, Elgiganten, Power) med brugtmarkedet, udenlandske webshops i DKK og gratis lån på biblioteket.',
+          shortDesc: 'Danske butikspriser & mobil med abonnement op mod DBA/GulogGratis brugtpris, gratis bibliotekslån & ECB-valuta.',
+          chain: 'priser_search → priser_offers / priser_mobil → dba_price_check → bibliotek_search → dk_currency_convert',
+          sub: 'Sammenligner live danske priser (Prisjagt, Komplett, Elgiganten, Power) og teleselskabernes mindstepris med brugtmarkedet, udenlandske webshops i DKK og gratis lån på biblioteket.',
           steps: [
-            ['Billigste nye danske pris', 'Tjekker Prisjagt.dk (100+ butikker), Komplett, Elgiganten og Power inkl. fragt og lagerstatus.'],
+            ['Billigste nye danske pris (eller mobil m. abn.)', 'Tjekker Prisjagt.dk (100+ butikker), Komplett, Elgiganten, Power og alle 8 danske teleselskaber inkl. fragt og binding.'],
             ['Besparelse ved brugt', 'Beregner DBA’s p25–median–p75 og GulogGratis for at måle den reelle brugtbesparelse.'],
             ['Bibliotek & valuta', 'Tjekker Bibliotek.dk/eReolen for bøger/spil/film og omregner EUR/USD/SEK med ECB-kurser.'],
           ],
           examplePrompt: 'Lav et Købstjek på Sony WH-1000XM5 — sammenlign billigste danske butik, brugtpris på DBA og €289 fra Tyskland.',
-          tools: ['priser_search', 'priser_offers', 'priser_product', 'dba_price_check', 'gg_search', 'bibliotek_search', 'dk_currency_convert', 'cvr_search'],
+          tools: ['priser_search', 'priser_offers', 'priser_product', 'priser_mobil', 'dba_price_check', 'gg_search', 'bibliotek_search', 'dk_currency_convert', 'cvr_search'],
         },
         {
           key: 'design_auction_hunt',
@@ -3676,7 +3676,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
       ? [
           {
             q: 'Hvad er DK-MCP?',
-            a: 'DK-MCP er en gratis, EU-hostet open-source MCP-server fra Skarnlabs, der forbinder ChatGPT, Claude, Gemini, Codex, Cursor og VS Code med 34 offentlige danske datakilder (65 værktøjer) som elpriser, nettariffer & fjernvarme, Boligsiden/BBR, Motorregister, Udinaturen & shelters, FindSmiley, Domsdatabasen, Statstidende, Danske Priser, CVR, DMI vejr, Retsinformation, Theta og DBA.',
+            a: 'DK-MCP er en gratis, EU-hostet open-source MCP-server fra Skarnlabs, der forbinder ChatGPT, Claude, Gemini, Codex, Cursor og VS Code med 34 offentlige danske datakilder (66 værktøjer) som elpriser, nettariffer & fjernvarme, Boligsiden/BBR, Motorregister, Udinaturen & shelters, FindSmiley, Domsdatabasen, Statstidende, Danske Priser, CVR, DMI vejr, Retsinformation, Theta og DBA.',
           },
           {
             q: 'Gemmer dkmcp.dk persondata eller cookies?',
@@ -3690,7 +3690,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
       : [
           {
             q: 'What is DK-MCP?',
-            a: 'DK-MCP is a free, EU-hosted open-source MCP server built by Skarnlabs that connects ChatGPT, Claude, Gemini, Codex, Cursor, and VS Code to 34 public Danish data sources (65 tools), including electricity prices, grid tariffs & district heating, Boligsiden/BBR, Motorregister, Udinaturen shelters, FindSmiley, Domsdatabasen, Statstidende, Danish Prices, CVR, DMI weather, Retsinformation, Theta, and DBA.',
+            a: 'DK-MCP is a free, EU-hosted open-source MCP server built by Skarnlabs that connects ChatGPT, Claude, Gemini, Codex, Cursor, and VS Code to 34 public Danish data sources (66 tools), including electricity prices, grid tariffs & district heating, Boligsiden/BBR, Motorregister, Udinaturen shelters, FindSmiley, Domsdatabasen, Statstidende, Danish Prices, CVR, DMI weather, Retsinformation, Theta, and DBA.',
           },
           {
             q: 'Does dkmcp.dk store personal data or use cookies?',
@@ -3738,7 +3738,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
           'Boligsiden, BBR, Lejebolig & Realkredit',
           'DBA.dk, GulogGratis.dk & Bruun Rasmussen Auctions',
           'Theta (app.theta.dk Danish communities, local groups & events)',
-          'Danske Priser (Prisjagt incl. Proshop, Komplett UCP, Elgiganten & Power)',
+          'Danske Priser (Prisjagt incl. Proshop, Komplett UCP, Elgiganten, Power & Danish mobile operators)',
           'Udinaturen Shelters, Arter.dk/Svampeatlas, 392 Danish Harbours & Bridges/Ferries',
           'FindSmiley (Fødevarestyrelsen), Min.Medicin.dk, Bibliotek.dk & Waste Sorting',
           'Motorregister (DMR nummerplade), CVR Register & Adressevælger (DAR)',
@@ -3757,7 +3757,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
         documentation: `${canonicalOrigin}/llms.txt`,
         termsOfService: 'https://github.com/thrugz/dk-mcp/blob/main/LICENSE',
         description:
-          'Public stateless read-only Model Context Protocol server exposing 34 Danish public data modules (65 tools) with zero login, zero cookies, and zero user tracking.',
+          'Public stateless read-only Model Context Protocol server exposing 34 Danish public data modules (66 tools) with zero login, zero cookies, and zero user tracking.',
         provider: { '@id': 'https://skarnlabs.dk/#organization' },
       },
       {
@@ -6804,7 +6804,7 @@ ${pubTilesHtml}
                     <button class="mode-opt" type="button" id="modeDirectBtn" data-builder-mode="direct" aria-pressed="false" aria-describedby="modeDirectTip">
                       <span class="mode-name" data-i18n="builderModeDirect">${c.builderModeDirect}</span>
                       <span class="mode-sep" id="modeDirectSep" aria-hidden="true">·</span>
-                      <span class="mode-count" id="modeDirectCount">65 ${c.builderToolsWord}</span>
+                      <span class="mode-count" id="modeDirectCount">66 ${c.builderToolsWord}</span>
                       <span class="cost-pop" id="modeDirectTip" role="tooltip" data-i18n="builderDirectTip">${c.builderDirectTip}</span>
                     </button>
                   </div>
@@ -7659,7 +7659,7 @@ ${pubTilesHtml}
       }
       if (fill) {
         fill.className = 'budget-fill' + (tier === 'lean' ? '' : ' ' + tier);
-        const pct = st.modCount === 0 ? 0 : Math.max(6, Math.min(100, Math.round((st.effectiveTools / 65) * 100)));
+        const pct = st.modCount === 0 ? 0 : Math.max(6, Math.min(100, Math.round((st.effectiveTools / 66) * 100)));
         fill.style.width = pct + '%';
       }
 
@@ -9075,6 +9075,11 @@ ${pubTilesHtml}
           name: 'priser_search',
           description: 'Compare live Danish retail and electronics prices in DKK across Prisjagt.dk (incl. Proshop), Komplett.dk, Elgiganten.dk, and Power.dk.',
           inputSchema: { type: 'object', properties: { query: { type: 'string' }, maxPrice: { type: 'number' } }, required: ['query'] },
+        },
+        {
+          name: 'priser_mobil',
+          description: 'Compare live Danish smartphone prices with mobile subscription plans and minimum total cost ("mindstepris") across Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore, and OiSTER.',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' }, storage: { type: 'string' } }, required: ['query'] },
         },
         {
           name: 'love_search',

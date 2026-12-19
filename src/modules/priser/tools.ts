@@ -1,8 +1,10 @@
 /**
- * Unified Danish electronics & retail price comparison MCP tools:
+ * Unified Danish electronics, retail & mobile-operator price comparison MCP tools:
  *   - `priser_search`  — search Prisjagt.dk, Komplett.dk, Elgiganten.dk & Power.dk in parallel
  *   - `priser_offers`  — full multi-store offer breakdown via Prisjagt.dk (incl. Proshop, Komplett, Elgiganten, etc.)
- *   - `priser_product` — detailed specs, stock & pricing for a specific product from any of the 4 sources
+ *   - `priser_product` — detailed specs, stock & pricing for a specific product from any of the 4 retail sources
+ *   - `priser_mobil`   — live Danish mobile-operator comparison (Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore, OiSTER)
+ *                        comparing phone price, plan, binding & all-in minimum total ("mindstepris") vs. no-plan retail
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -16,8 +18,18 @@ import {
   PriserItem,
   PriserSource,
 } from './client.js';
+import {
+  MOBIL_OPERATORS,
+  MOBIL_OPERATOR_LABELS,
+  MobilOperator,
+  MobilOperatorOffer,
+  MobilPriserClient,
+  scoreDeviceMatch,
+} from './mobil.js';
 
 const SOURCE_ENUM = z.enum(PRISER_SOURCES);
+const OPERATOR_ENUM = z.enum(MOBIL_OPERATORS);
+const PHONE_QUERY_RE = /\b(iphone|galaxy|pixel|oneplus|xiaomi|motorola|moto\s+g|nothing\s+phone|xperia|fairphone|doro|oppo|honor|mobil|smartphone)\b/i;
 
 function formatItemLine(item: PriserItem, showSource: boolean): string {
   const priceStr = item.priceDkk !== undefined ? formatDkk(item.priceDkk) : 'pris på siden';
@@ -31,13 +43,34 @@ function formatItemLine(item: PriserItem, showSource: boolean): string {
   return parts.join('\n');
 }
 
-export function registerPriserTools(server: McpServer, client: PriserClient = new PriserClient()): void {
+function formatPlanSummary(o: MobilOperatorOffer): string {
+  if (o.bindingMonths === 0 && !o.planMonthlyDkk) {
+    return o.planName || 'Uden abonnement';
+  }
+  const parts: string[] = [];
+  if (o.planName) parts.push(o.planName);
+  if (o.planMonthlyDkk !== undefined) {
+    const monthly =
+      o.planAfterMonthlyDkk !== undefined && o.planAfterMonthlyDkk > o.planMonthlyDkk
+        ? `${o.planMonthlyDkk} kr./md. (herefter ${o.planAfterMonthlyDkk} kr./md.)`
+        : `${o.planMonthlyDkk} kr./md.`;
+    parts.push(monthly);
+  }
+  if (o.feesDkk && o.feesDkk > 0) parts.push(`+${formatDkk(o.feesDkk)} gebyr/fragt`);
+  return parts.length ? parts.join(' · ') : 'Med abonnement';
+}
+
+export function registerPriserTools(
+  server: McpServer,
+  client: PriserClient = new PriserClient(),
+  mobilClient: MobilPriserClient = new MobilPriserClient(),
+): void {
   server.registerTool(
     'priser_search',
     {
       title: 'Search Danish retail & electronics prices',
       description:
-        'Search live Danish product prices in DKK across Prisjagt.dk (indexes 100+ Danish shops including Proshop, Komplett, Elgiganten, Power, CompuMail & Føniks), Komplett.dk (official UCP catalog), Elgiganten.dk, and Power.dk. Use priser_offers on any Prisjagt ID to see every shop price side-by-side.',
+        'Search live Danish product prices in DKK across Prisjagt.dk (indexes 100+ Danish shops including Proshop, Komplett, Elgiganten, Power, CompuMail & Føniks), Komplett.dk (official UCP catalog), Elgiganten.dk, and Power.dk. Use priser_offers on any Prisjagt ID to see every shop price side-by-side, and use priser_mobil for smartphones to compare live Danish mobile-operator plan + minimum-total prices.',
       inputSchema: {
         query: z.string().min(2).max(120).describe('Product search query, e.g. "rtx 5060 laptop", "airpods pro", "lego technic"'),
         sources: z
@@ -95,6 +128,12 @@ export function registerPriserTools(server: McpServer, client: PriserClient = ne
           lines.push(
             '',
             'Tip: Brug `priser_offers` med et Prisjagt-ID for at se priser fra alle danske butikker (inkl. Proshop, Komplett, Elgiganten, CompuMail m.fl.) side om side.',
+          );
+        }
+
+        if (PHONE_QUERY_RE.test(res.query)) {
+          lines.push(
+            'Tip: Til mobiler med abonnement kan du kalde `priser_mobil` for live mindstepris på tværs af Call me, Norlys, Telenor, YouSee, 3, CBB, Telmore og OiSTER.',
           );
         }
 
@@ -227,6 +266,172 @@ export function registerPriserTools(server: McpServer, client: PriserClient = ne
               const price = o.priceExclShippingDkk !== undefined ? formatDkk(o.priceExclShippingDkk) : '? kr.';
               return `- ${o.store}: ${price}${o.stockStatus ? ` · ${o.stockStatus}` : ''}`;
             }),
+          );
+        }
+
+        return ok(lines.join('\n'));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'priser_mobil',
+    {
+      title: 'Compare Danish mobile-operator phone + plan prices',
+      description:
+        'Fetch live Danish smartphone prices with mobile subscription plans across Call me, Norlys, Telenor, YouSee, 3, CBB Mobil, Telmore, and OiSTER — comparing subsidized phone price, monthly plan, binding period, fees, and true all-in minimum total cost ("mindstepris") against the cheapest standalone no-plan retail price in Denmark.',
+      inputSchema: {
+        query: z
+          .string()
+          .min(2)
+          .max(120)
+          .describe('Smartphone model to compare, e.g. "iPhone Duo 256 GB", "iPhone 18 Pro", "Samsung Galaxy S26 Ultra", "Pixel 11 Pro"'),
+        storage: z
+          .string()
+          .max(20)
+          .optional()
+          .describe('Optional storage filter, e.g. "128 GB", "256 GB", "512 GB", "1 TB" (also auto-detected from query)'),
+        operators: z
+          .array(OPERATOR_ENUM)
+          .optional()
+          .describe('Optional subset of operators: callme, norlys, telenor, yousee, tre, cbb, telmore, oister (default: all 8)'),
+        includeRetail: z
+          .boolean()
+          .default(true)
+          .describe('Also check cheapest standalone no-plan Danish retail price via Prisjagt.dk for side-by-side comparison (default: true)'),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async (args) => {
+      try {
+        const mobilPromise = mobilClient.search(args.query, {
+          operators: args.operators,
+          storage: args.storage,
+        });
+
+        const retailPromise = args.includeRetail
+          ? (async () => {
+              try {
+                const hits = await client.searchPrisjagt(args.query, 5);
+                let bestHit: PriserItem | undefined;
+                let bestScore = 0;
+                for (const h of hits) {
+                  const sc = scoreDeviceMatch(args.query, h.title, { storageFilter: args.storage });
+                  if (sc > bestScore) {
+                    bestScore = sc;
+                    bestHit = h;
+                  }
+                }
+                const target = bestHit ?? hits[0];
+                if (!target) return undefined;
+                const offersRes = await client.getPrisjagtOffers(target.id);
+                const cheapest = offersRes.offers.find((o) => o.inStock !== false) ?? offersRes.offers[0];
+                const price = cheapest?.priceInclShippingDkk ?? cheapest?.priceExclShippingDkk ?? offersRes.lowestPriceDkk;
+                if (price === undefined) return undefined;
+                return {
+                  title: offersRes.title,
+                  store: cheapest?.store ?? 'Prisjagt.dk',
+                  priceDkk: price,
+                  inStock: cheapest?.inStock,
+                  stockStatus: cheapest?.stockStatus,
+                  url: cheapest?.url ?? offersRes.url,
+                  prisjagtId: offersRes.id,
+                };
+              } catch {
+                return undefined;
+              }
+            })()
+          : Promise.resolve(undefined);
+
+        const [res, retail] = await Promise.all([mobilPromise, retailPromise]);
+
+        const fetchedDate = res.fetchedAt.slice(0, 10);
+        const header = [
+          `Live danske teleselskabspriser for "${res.query}"${res.storageFilter ? ` (${res.storageFilter})` : ''} — hentet ${fetchedDate}:`,
+        ];
+
+        if (!res.offers.length && !retail) {
+          const errNote = Object.entries(res.operatorErrors)
+            .map(([op, msg]) => `${MOBIL_OPERATOR_LABELS[op as MobilOperator]}: ${msg}`)
+            .join('; ');
+          return ok(
+            [
+              ...header,
+              '',
+              'Ingen danske teleselskaber matchede modellen direkte.',
+              errNote ? `Bemærk: ${errNote}.` : undefined,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          );
+        }
+
+        const lines: string[] = [...header, ''];
+        lines.push('| Udbyder | Model / lager | Mobilpris | Abonnement | Binding | Mindstepris |');
+        lines.push('| --- | --- | --- | --- | --- | --- |');
+
+        for (const o of res.offers) {
+          const modelLabel = o.stockText ? `${o.title} (${o.stockText})` : o.title;
+          const phoneCol = o.devicePriceDkk !== undefined ? formatDkk(o.devicePriceDkk) : '–';
+          const planCol = formatPlanSummary(o);
+          const bindCol = o.bindingMonths === 0 ? 'Ingen' : o.bindingMonths !== undefined ? `${o.bindingMonths} mdr.` : '–';
+          const minCol = `**${formatDkk(o.minimumTotalDkk)}**`;
+          lines.push(`| ${o.operatorLabel} | ${modelLabel} | ${phoneCol} | ${planCol} | ${bindCol} | ${minCol} |`);
+        }
+
+        if (retail) {
+          const stockSuffix = retail.stockStatus ? ` (${retail.stockStatus})` : '';
+          lines.push(
+            `| ${retail.store} (uden abn.) | ${retail.title}${stockSuffix} | ${formatDkk(retail.priceDkk)} | – | Ingen | **${formatDkk(retail.priceDkk)}** |`,
+          );
+        }
+
+        if (res.offers.length && retail) {
+          const cheapestOp = res.offers[0]!;
+          const diff = retail.priceDkk - cheapestOp.minimumTotalDkk;
+          if (diff > 0) {
+            lines.push(
+              '',
+              `Billigste live løsning: **${cheapestOp.operatorLabel}** til **${formatDkk(cheapestOp.minimumTotalDkk)}** i mindstepris — sparer **${formatDkk(diff)}** ift. billigste uden abonnement (${retail.store}: ${formatDkk(retail.priceDkk)}).`,
+            );
+          } else if (diff < 0) {
+            lines.push(
+              '',
+              `Billigste live løsning: **${retail.store} uden abonnement** til **${formatDkk(retail.priceDkk)}** — **${formatDkk(Math.abs(diff))}** billigere end laveste teleselskab (${cheapestOp.operatorLabel}: ${formatDkk(cheapestOp.minimumTotalDkk)}).`,
+            );
+          }
+        }
+
+        const extraNotes: string[] = [];
+        for (const o of res.offers) {
+          if (o.otherPlans?.length) {
+            const alts = o.otherPlans
+              .map(
+                (p) =>
+                  `${p.planName}${p.planMonthlyDkk !== undefined ? ` (${p.planMonthlyDkk} kr./md.)` : ''}: ${formatDkk(p.minimumTotalDkk)}`,
+              )
+              .join(' · ');
+            extraNotes.push(`- ${o.operatorLabel} øvrige pakker: ${alts}`);
+          }
+        }
+        if (extraNotes.length) {
+          lines.push('', 'Alternative abonnementer:', ...extraNotes);
+        }
+
+        lines.push(
+          '',
+          'Direkte links:',
+          ...res.offers.map((o) => `- ${o.operatorLabel}: ${o.url}`),
+          ...(retail ? [`- ${retail.store} (Prisjagt #${retail.prisjagtId}): ${retail.url}`] : []),
+        );
+
+        const errEntries = Object.entries(res.operatorErrors) as [MobilOperator, string][];
+        if (errEntries.length) {
+          lines.push(
+            '',
+            `Bemærk: ${errEntries.map(([op, msg]) => `${MOBIL_OPERATOR_LABELS[op]} svarede ikke (${msg})`).join('; ')}.`,
           );
         }
 
