@@ -121,3 +121,45 @@ test('mano: real canarytokens from env replace the placeholders and the heartbea
   assert.equal(beat.placeholderCanaries, false);
   assert.equal(beat.canaryTokenCount, 2);
 });
+
+test('mano: agent-token maze, attack probes, and 404 scanner sweeps are reported', async () => {
+  const hub = fakeHub();
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    const maze = await fetch(`${base}/api/internal/agent-token`);
+    assert.equal(maze.status, 200);
+    assert.match(await maze.text(), /"token"/);
+
+    assert.equal((await fetch(`${base}/products?id=1%27%20OR%20%271`)).status, 403);
+    assert.equal((await fetch(`${base}/search?q=%3Cscript%3Ealert(1)%3C/script%3E`)).status, 403);
+    assert.equal((await fetch(`${base}/download?file=../../etc/passwd`)).status, 403);
+    assert.equal((await fetch(`${base}/`, { headers: { 'user-agent': 'sqlmap/1.8' } })).status, 403);
+
+    for (let i = 0; i < 12; i++) {
+      assert.equal((await fetch(`${base}/mano-sweep-test-${i}`)).status, 404);
+    }
+
+    await mano.flush();
+    const events = hub.calls
+      .filter((c) => c.url.endsWith('/v1/events'))
+      .flatMap((c) => (c.body as { events: Array<Record<string, unknown>> }).events);
+
+    assert.ok(events.some((e) => e.kind === 'decoy_hit' && e.path === '/api/internal/agent-token' && (e.detail as { subtype?: string }).subtype === 'maze'));
+    const probes = events.filter((e) => e.kind === 'attack_probe');
+    assert.equal(probes.length, 4);
+    assert.deepEqual(
+      probes.map((p) => (p.detail as { class?: string }).class).sort(),
+      ['bad_ua', 'sqli', 'traversal', 'xss'],
+    );
+    const sweeps = events.filter((e) => e.kind === 'scanner_sweep');
+    assert.equal(sweeps.length, 1);
+    assert.equal(sweeps[0]?.path, '/mano-sweep-test-9');
+    assert.equal(sweeps[0]?.hits, 10);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
