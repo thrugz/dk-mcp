@@ -1161,6 +1161,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       return;
     }
 
+    mano?.recordNotFound(ip, url.pathname, typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null);
     setBaseSecurityHeaders(res, req, 'api');
     sendJson(
       res,

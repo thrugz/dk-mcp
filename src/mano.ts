@@ -24,6 +24,7 @@ export interface ManoEvent {
   ip?: string | null;
   userAgent?: string | null;
   path?: string | null;
+  hits?: number;
   detail?: Record<string, unknown>;
 }
 
@@ -58,7 +59,7 @@ const DECOY_EXACT = new Set([
   '/config.php',
   '/server-status',
 ]);
-const DECOY_PREFIXES = ['/wp-admin', '/wp-content/', '/wp-includes/', '/phpmyadmin', '/pma/', '/.git/', '/cgi-bin/'];
+const DECOY_PREFIXES = ['/wp-admin', '/wp-content/', '/wp-includes/', '/phpmyadmin', '/pma/', '/.git/', '/cgi-bin/', '/api/internal/agent-token'];
 
 const MAX_QUEUE = 200;
 const MAX_BATCH = 50;
@@ -67,6 +68,25 @@ const TARPIT_MAX_OPEN = 16;
 const TARPIT_BYTES_PER_TICK = 6; // ~24 B/s at 250 ms ticks
 const TARPIT_BURST = 180;
 const TARPIT_MAX_MS = 30_000;
+const SWEEP_HITS = 10;
+const SWEEP_WINDOW_MS = 60_000;
+const SWEEP_MAX_IPS = 5_000;
+const FAKE_AGENT_TOKEN = JSON.stringify({ token: 'mano_' + 'x'.repeat(40), scope: 'agent:internal', expires_in: 3600 });
+
+const SQLI_RE = /(union(%20|\+|\s)+(all(%20|\+|\s)+)?select|%27(%20|\+|\s)*(or|and)(%20|\+|\s)|'\s*(or|and)\s|sleep\(|benchmark\(|information_schema)/i;
+const XSS_RE = /(%3cscript|<script|javascript:|onerror(%3d|=)|onload(%3d|=)|%3csvg)/i;
+const TRAVERSAL_RE = /(\.\.\/|\.\.%2f|%2e%2e(\/|%2f)|\.\.%5c|\/etc\/passwd|win\.ini)/i;
+const BAD_UA_RE = /(sqlmap|nikto|acunetix|nessus|masscan|zgrab|wpscan|dirbuster|gobuster|ffuf|feroxbuster|havij|netsparker|commix)/i;
+
+export type AttackProbeClass = 'sqli' | 'xss' | 'traversal' | 'bad_ua';
+
+export function classifyAttackProbe(rawUrl: string, userAgent: string | null | undefined): AttackProbeClass | null {
+  if (SQLI_RE.test(rawUrl)) return 'sqli';
+  if (XSS_RE.test(rawUrl)) return 'xss';
+  if (TRAVERSAL_RE.test(rawUrl)) return 'traversal';
+  if (userAgent && BAD_UA_RE.test(userAgent)) return 'bad_ua';
+  return null;
+}
 
 export function matchDecoy(pathname: string): { subtype: string } | null {
   const p = pathname.toLowerCase();
@@ -79,6 +99,7 @@ export function matchDecoy(pathname: string): { subtype: string } | null {
   }
   for (const prefix of DECOY_PREFIXES) {
     if (p === prefix || p.startsWith(prefix)) {
+      if (prefix === '/api/internal/agent-token') return { subtype: 'maze' };
       return { subtype: prefix.includes('wp-') ? 'wordpress' : prefix.includes('.git') ? 'git' : 'probe' };
     }
   }
@@ -145,6 +166,7 @@ export class ManoSpoke {
   private dropped = 0;
   private tarpitOpen = 0;
   private readonly tarpitClosers = new Set<() => void>();
+  private readonly sweeps = new Map<string, { first: number; count: number; reported: boolean }>();
 
   constructor(opts: ManoSpokeOptions) {
     this.hubUrl = opts.hubUrl.replace(/\/+$/, '');
@@ -204,7 +226,7 @@ export class ManoSpoke {
       path: stripQuery(ev.path),
       detail: ev.detail ?? {},
       host: this.host ?? null,
-      hits: 1,
+      hits: ev.hits ?? 1,
       occurredAt: new Date().toISOString(),
     });
     if (this.queue.length >= 25) void this.flush();
@@ -358,13 +380,29 @@ export class ManoSpoke {
 
   /**
    * Request guard, called before routing. Returns true when it answered the request
-   * (banned IP or decoy path); the caller must then stop.
+   * (banned IP, attack probe, or decoy/maze path); the caller must then stop.
    */
   guard(req: IncomingMessage, res: ServerResponse, pathname: string, ip: string): boolean {
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
 
     if (this.isBanned(ip) && this.isSwitchEnabled('ban_enforcement')) {
       this.record({ kind: 'banned_request', severity: 'info', action: 'blocked', ip, userAgent: ua, path: pathname });
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Forbidden');
+      return true;
+    }
+
+    const attackClass = classifyAttackProbe(req.url ?? pathname, ua);
+    if (attackClass) {
+      this.record({
+        kind: 'attack_probe',
+        severity: 'warning',
+        action: 'blocked',
+        ip,
+        userAgent: ua,
+        path: pathname,
+        detail: { class: attackClass },
+      });
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('Forbidden');
       return true;
@@ -378,6 +416,13 @@ export class ManoSpoke {
       return false; // fall through to the normal 404
     }
 
+    if (decoy.subtype === 'maze') {
+      this.record({ kind: 'decoy_hit', severity: 'warning', action: 'trapped', ip, userAgent: ua, path: pathname, detail: { subtype: 'maze' } });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(FAKE_AGENT_TOKEN);
+      return true;
+    }
+
     const saturated = !this.tarpit(res);
     this.record({
       kind: 'decoy_hit',
@@ -389,6 +434,34 @@ export class ManoSpoke {
       detail: { subtype: decoy.subtype, saturated },
     });
     return true;
+  }
+
+  /** Tracks 404 misses per IP; reports one scanner_sweep event per 60s window once an IP hits SWEEP_HITS missing paths. */
+  recordNotFound(ip: string | null | undefined, pathname: string, userAgent: string | null = null, now = Date.now()): void {
+    if (!ip) return;
+    const cur = this.sweeps.get(ip);
+    if (!cur || now - cur.first > SWEEP_WINDOW_MS) {
+      if (!cur && this.sweeps.size >= SWEEP_MAX_IPS) {
+        const oldest = this.sweeps.keys().next().value;
+        if (oldest !== undefined) this.sweeps.delete(oldest);
+      }
+      this.sweeps.set(ip, { first: now, count: 1, reported: false });
+      return;
+    }
+    cur.count += 1;
+    if (cur.count >= SWEEP_HITS && !cur.reported) {
+      cur.reported = true;
+      this.record({
+        kind: 'scanner_sweep',
+        severity: 'warning',
+        action: 'logged',
+        ip,
+        userAgent,
+        path: pathname,
+        hits: SWEEP_HITS,
+        detail: { window_s: SWEEP_WINDOW_MS / 1000 },
+      });
+    }
   }
 
   /** Slow-drips a fake .env (max 16 at once). Returns false and sends a 404 when full. */
