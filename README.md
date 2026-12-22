@@ -271,6 +271,10 @@ All 34 public sources are also verified automatically every week via GitHub Acti
 
 ---
 
+## Contributing
+
+New contributors introduce themselves first and are approved by hand. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Independent open-source project — not affiliated with or endorsed by DBA, Vend, Theta / Os & Data, Our Oase ApS, GulogGratis, Prisjagt/Prisjakt, Komplett, Elgiganten/Elkjøp, Power, Boligsiden, Lejebolig, Totalkredit/Nykredit, TjekBil, eTilbudsavis, Havneguide, Bruun Rasmussen, Medicin.dk, Aula, KOMBIT, Holdsport, Nemlig, REMA 1000, Energinet, DMI, Erhvervsstyrelsen, Fødevarestyrelsen, or any other listed public or commercial Danish service. Public datasets include Fødevarestyrelsen (FindSmiley), GeoFA/GeoDanmark, GBIF/Arter.dk & Danmarks Svampeatlas, Domsdatabasen, Statstidende, Energinet, Forsyningstilsynet, DBC/Bibliotek.dk, EU TED, Theta (`app.theta.dk`), OpenStreetMap contributors, and weather/marine/air-quality data via [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0) & DMI. Made by [Skarnlabs](https://skarnlabs.dk) in Denmark.

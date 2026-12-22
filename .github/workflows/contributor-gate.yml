@@ -1,0 +1,66 @@
+name: Contributor gate
+
+# Closes pull requests from people who haven't been approved yet.
+# Runs as pull_request_target so it can comment and close on PRs from forks.
+# SECURITY: this workflow must never check out or run code from the pull request.
+# It only reads the approved list from the base branch through the API.
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: contributor-gate-${{ github.event.pull_request.number }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close pull requests from unapproved authors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        run: |
+          set -euo pipefail
+
+          case "$ASSOCIATION" in
+            OWNER|MEMBER|COLLABORATOR)
+              echo "$AUTHOR is $ASSOCIATION, allowed."
+              exit 0 ;;
+          esac
+
+          if [ "$AUTHOR" = "dependabot[bot]" ]; then
+            echo "Dependabot, allowed."
+            exit 0
+          fi
+
+          approved="$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/.github/APPROVED_CONTRIBUTORS?ref=$BASE_REF" 2>/dev/null || true)"
+          author_lc="$(printf '%s' "$AUTHOR" | tr '[:upper:]' '[:lower:]')"
+          if printf '%s\n' "$approved" | sed 's/#.*//' | tr -d ' \t\r' | tr '[:upper:]' '[:lower:]' \
+              | grep -qxF -- "$author_lc"; then
+            echo "$AUTHOR is on the approved list, allowed."
+            exit 0
+          fi
+
+          echo "$AUTHOR is not approved, closing #$PR_NUMBER."
+          form="https://github.com/$REPO/issues/new?template=request-to-contribute.yml"
+          guide="https://github.com/$REPO/blob/$BASE_REF/CONTRIBUTING.md"
+          body="Hi @$AUTHOR, thanks for the pull request.
+
+          dk-mcp acts on people's behalf with real Danish shops, banks and public services, so every new contributor is approved by hand before their code is reviewed. I've closed this for now; nothing is lost and the branch stays as it is.
+
+          Please introduce yourself with a [Request to contribute]($form) issue (name, LinkedIn, what you want to build and why). Once you're approved you can reopen this pull request. More in [CONTRIBUTING.md]($guide)."
+
+          gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$body" > /dev/null
+          gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER" -f state=closed > /dev/null

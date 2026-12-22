@@ -1,0 +1,4 @@
+# GitHub handles allowed to open pull requests, one per line.
+# The repository owner and collaborators are always allowed and need no entry here.
+# Add a handle only after checking the person's LinkedIn via their
+# "Request to contribute" issue, and link that issue in the commit message.
