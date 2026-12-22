@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { createManoSpokeFromEnv, fakeEnvBody, ManoSpoke, matchDecoy } from '../src/mano.js';
+import { createManoSpokeFromEnv, fakeEnvBody, isBenignDiscoveryNotFound, ManoSpoke, matchDecoy } from '../src/mano.js';
 import { createPublicHttpApp } from '../src/http-server.js';
 
 function fakeHub() {
@@ -162,4 +162,57 @@ test('mano: agent-token maze, attack probes, and 404 scanner sweeps are reported
     await new Promise<void>((r) => app.close(() => r()));
   }
 });
+
+test('mano: MCP OAuth/OIDC discovery 404s and repeated single-path 404s do not trigger scanner_sweep', async () => {
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/oauth-protected-resource'), true);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/oauth-protected-resource/mcp/compact'), true);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/oauth-authorization-server'), true);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/oauth-authorization-server/mcp/compact'), true);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/openid-configuration/mcp/compact'), true);
+  assert.equal(isBenignDiscoveryNotFound('/mcp/compact/.well-known/oauth-protected-resource'), true);
+  assert.equal(isBenignDiscoveryNotFound('/mcp/compact/.well-known/openid-configuration'), true);
+  assert.equal(isBenignDiscoveryNotFound('/mcp/.well-known/oauth-authorization-server'), true);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/oauth-protected-resource/wp-login.php'), false);
+  assert.equal(isBenignDiscoveryNotFound('/.well-known/secret.json'), false);
+  assert.equal(isBenignDiscoveryNotFound('/test.php'), false);
+
+  const hub = fakeHub();
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    const codexDiscoveryPaths = [
+      '/.well-known/oauth-protected-resource/mcp/compact',
+      '/mcp/compact/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-authorization-server/mcp/compact',
+      '/.well-known/openid-configuration/mcp/compact',
+      '/mcp/compact/.well-known/openid-configuration',
+      '/.well-known/oauth-authorization-server',
+    ];
+    // Simulate repeated Codex MCP reconnect bursts (21 discovery 404s in <1s)
+    for (let round = 0; round < 3; round++) {
+      for (const path of codexDiscoveryPaths) {
+        const res = await fetch(`${base}${path}`, { headers: { 'user-agent': 'codex-mcp-client/0.179.0' } });
+        assert.equal(res.status, 404);
+      }
+    }
+
+    // Simulate a client retrying the same missing path 15 times (not a sweep)
+    for (let i = 0; i < 15; i++) {
+      assert.equal((await fetch(`${base}/sse`)).status, 404);
+    }
+
+    await mano.flush();
+    const events = hub.calls
+      .filter((c) => c.url.endsWith('/v1/events'))
+      .flatMap((c) => (c.body as { events: Array<Record<string, unknown>> }).events);
+
+    assert.equal(events.filter((e) => e.kind === 'scanner_sweep').length, 0);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
 
