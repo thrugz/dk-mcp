@@ -77,6 +77,8 @@ const SQLI_RE = /(union(%20|\+|\s)+(all(%20|\+|\s)+)?select|%27(%20|\+|\s)*(or|a
 const XSS_RE = /(%3cscript|<script|javascript:|onerror(%3d|=)|onload(%3d|=)|%3csvg)/i;
 const TRAVERSAL_RE = /(\.\.\/|\.\.%2f|%2e%2e(\/|%2f)|\.\.%5c|\/etc\/passwd|win\.ini)/i;
 const BAD_UA_RE = /(sqlmap|nikto|acunetix|nessus|masscan|zgrab|wpscan|dirbuster|gobuster|ffuf|feroxbuster|havij|netsparker|commix)/i;
+const BENIGN_DISCOVERY_404_RE =
+  /^\/(?:\.well-known\/(?:oauth-protected-resource|oauth-authorization-server|openid-configuration)(?:\/[a-z0-9_-]+)*|mcp(?:\/[a-z0-9_-]+)?\/\.well-known\/(?:oauth-protected-resource|oauth-authorization-server|openid-configuration))$/i;
 
 export type AttackProbeClass = 'sqli' | 'xss' | 'traversal' | 'bad_ua';
 
@@ -86,6 +88,17 @@ export function classifyAttackProbe(rawUrl: string, userAgent: string | null | u
   if (TRAVERSAL_RE.test(rawUrl)) return 'traversal';
   if (userAgent && BAD_UA_RE.test(userAgent)) return 'bad_ua';
   return null;
+}
+
+/**
+ * Standard MCP OAuth/OIDC discovery paths that legitimate clients (such as Codex)
+ * automatically probe on every connection to a zero-auth MCP server.
+ */
+export function isBenignDiscoveryNotFound(pathname: string): boolean {
+  const stripped = stripQuery(pathname);
+  if (!stripped) return false;
+  const normalized = stripped.replace(/\/+$/, '') || '/';
+  return BENIGN_DISCOVERY_404_RE.test(normalized);
 }
 
 export function matchDecoy(pathname: string): { subtype: string } | null {
@@ -166,7 +179,7 @@ export class ManoSpoke {
   private dropped = 0;
   private tarpitOpen = 0;
   private readonly tarpitClosers = new Set<() => void>();
-  private readonly sweeps = new Map<string, { first: number; count: number; reported: boolean }>();
+  private readonly sweeps = new Map<string, { first: number; paths: Set<string>; reported: boolean }>();
 
   constructor(opts: ManoSpokeOptions) {
     this.hubUrl = opts.hubUrl.replace(/\/+$/, '');
@@ -436,21 +449,26 @@ export class ManoSpoke {
     return true;
   }
 
-  /** Tracks 404 misses per IP; reports one scanner_sweep event per 60s window once an IP hits SWEEP_HITS missing paths. */
+  /** Tracks distinct 404 misses per IP; reports one scanner_sweep event per 60s window once an IP hits SWEEP_HITS distinct missing paths. */
   recordNotFound(ip: string | null | undefined, pathname: string, userAgent: string | null = null, now = Date.now()): void {
     if (!ip) return;
+    if (isBenignDiscoveryNotFound(pathname)) return;
+    const normPath = clip(stripQuery(pathname), 128)?.toLowerCase() ?? '/';
     const cur = this.sweeps.get(ip);
     if (!cur || now - cur.first > SWEEP_WINDOW_MS) {
       if (!cur && this.sweeps.size >= SWEEP_MAX_IPS) {
         const oldest = this.sweeps.keys().next().value;
         if (oldest !== undefined) this.sweeps.delete(oldest);
       }
-      this.sweeps.set(ip, { first: now, count: 1, reported: false });
+      this.sweeps.set(ip, { first: now, paths: new Set([normPath]), reported: false });
       return;
     }
-    cur.count += 1;
-    if (cur.count >= SWEEP_HITS && !cur.reported) {
+    if (cur.reported) return;
+    cur.paths.add(normPath);
+    if (cur.paths.size >= SWEEP_HITS) {
       cur.reported = true;
+      const distinct = cur.paths.size;
+      cur.paths.clear();
       this.record({
         kind: 'scanner_sweep',
         severity: 'warning',
@@ -459,7 +477,7 @@ export class ManoSpoke {
         userAgent,
         path: pathname,
         hits: SWEEP_HITS,
-        detail: { window_s: SWEEP_WINDOW_MS / 1000 },
+        detail: { window_s: SWEEP_WINDOW_MS / 1000, distinct_paths: distinct },
       });
     }
   }
