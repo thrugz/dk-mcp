@@ -11,6 +11,7 @@
  * events are queued and sent in batches with a 2 s timeout. If the Hub is down, requests
  * are served as before (last known bans stay in force until they expire).
  */
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export type ManoSeverity = 'info' | 'warning' | 'critical';
@@ -71,21 +72,33 @@ const TARPIT_MAX_MS = 30_000;
 const SWEEP_HITS = 10;
 const SWEEP_WINDOW_MS = 60_000;
 const SWEEP_MAX_IPS = 5_000;
-const FAKE_AGENT_TOKEN = JSON.stringify({ token: 'mano_' + 'x'.repeat(40), scope: 'agent:internal', expires_in: 3600 });
+const DECOY_DB_PASS = randomBytes(12).toString('hex');
+const DECOY_REDIS_PASS = randomBytes(12).toString('hex');
+const DECOY_SESSION_SECRET = randomBytes(32).toString('hex');
+const FAKE_AGENT_TOKEN = JSON.stringify({
+  token: `dk_int_${randomBytes(24).toString('base64url')}`,
+  token_type: 'Bearer',
+  scope: 'internal:read',
+  expires_in: 3600,
+});
 
 const SQLI_RE = /(union(%20|\+|\s)+(all(%20|\+|\s)+)?select|%27(%20|\+|\s)*(or|and)(%20|\+|\s)|'\s*(or|and)\s|sleep\(|benchmark\(|information_schema)/i;
 const XSS_RE = /(%3cscript|<script|javascript:|onerror(%3d|=)|onload(%3d|=)|%3csvg)/i;
 const TRAVERSAL_RE = /(\.\.\/|\.\.%2f|%2e%2e(\/|%2f)|\.\.%5c|\/etc\/passwd|win\.ini)/i;
-const BAD_UA_RE = /(sqlmap|nikto|acunetix|nessus|masscan|zgrab|wpscan|dirbuster|gobuster|ffuf|feroxbuster|havij|netsparker|commix)/i;
+const SSTI_RE =
+  /(\{\{\s*\d+\s*[*+]\s*\d+\s*\}\}|%7b%7b\s*\d+\s*(?:\*|%2a|\+|%2b)\s*\d+\s*%7d%7d|\$\{\s*\d+\s*[*+]\s*\d+\s*\}|%24%7b\s*\d+\s*(?:\*|%2a|\+|%2b)\s*\d+\s*%7d|<%=\s*\d+\s*[*+]\s*\d+\s*%>|%3c%25%3d\s*\d+\s*(?:\*|%2a|\+|%2b)\s*\d+\s*%25%3e)/i;
+const BAD_UA_RE =
+  /(sqlmap|nikto|acunetix|nessus|masscan|zgrab|wpscan|dirbuster|gobuster|ffuf|feroxbuster|havij|netsparker|commix|nuclei|subfinder|dalfox|\bartex\b)/i;
 const BENIGN_DISCOVERY_404_RE =
   /^\/(?:\.well-known\/(?:oauth-protected-resource|oauth-authorization-server|openid-configuration)(?:\/[a-z0-9_-]+)*|mcp(?:\/[a-z0-9_-]+)?\/\.well-known\/(?:oauth-protected-resource|oauth-authorization-server|openid-configuration))$/i;
 
-export type AttackProbeClass = 'sqli' | 'xss' | 'traversal' | 'bad_ua';
+export type AttackProbeClass = 'sqli' | 'xss' | 'traversal' | 'ssti' | 'bad_ua';
 
 export function classifyAttackProbe(rawUrl: string, userAgent: string | null | undefined): AttackProbeClass | null {
   if (SQLI_RE.test(rawUrl)) return 'sqli';
   if (XSS_RE.test(rawUrl)) return 'xss';
   if (TRAVERSAL_RE.test(rawUrl)) return 'traversal';
+  if (SSTI_RE.test(rawUrl)) return 'ssti';
   if (userAgent && BAD_UA_RE.test(userAgent)) return 'bad_ua';
   return null;
 }
@@ -145,16 +158,124 @@ function canaryCount(c: ManoCanaries | undefined): number {
 
 /** Fake .env body for scanners. Without canaries it keeps AWS's documented example key (trips nothing). */
 export function fakeEnvBody(c?: ManoCanaries): string {
+  const dbHost = c?.dbHost?.trim() || 'pg-eu-01.internal';
+  const awsKey = c?.awsAccessKeyId?.trim() || 'AKIAIOSFODNN7EXAMPLE';
+  const awsSecret = c?.awsSecretAccessKey?.trim() || 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
   return [
     'NODE_ENV=production',
     'APP_URL=https://dkmcp.dk',
-    `DATABASE_URL=postgres://app:changeme@${c?.dbHost?.trim() || 'db.internal'}:5432/app`,
-    `AWS_ACCESS_KEY_ID=${c?.awsAccessKeyId?.trim() || 'AKIAIOSFODNN7EXAMPLE'}`,
-    `AWS_SECRET_ACCESS_KEY=${c?.awsSecretAccessKey?.trim() || 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'}`,
-    'REDIS_URL=redis://cache.internal:6379',
-    'SESSION_SECRET=' + 'x'.repeat(64),
+    `DATABASE_URL=postgres://dkmcp_ro:${DECOY_DB_PASS}@${dbHost}:5432/dkmcp_prod`,
+    `AWS_ACCESS_KEY_ID=${awsKey}`,
+    `AWS_SECRET_ACCESS_KEY=${awsSecret}`,
+    `REDIS_URL=redis://:${DECOY_REDIS_PASS}@redis-eu-01.internal:6379/0`,
+    `SESSION_SECRET=${DECOY_SESSION_SECRET}`,
     '',
   ].join('\n');
+}
+
+/** Returns a plausible, path-appropriate decoy response while embedding configured canarytokens where natural. */
+export function fakeDecoyPayload(
+  subtype: string,
+  pathname: string,
+  c?: ManoCanaries,
+): { body: string; contentType: string } {
+  const p = pathname.toLowerCase();
+  const dbHost = c?.dbHost?.trim() || 'pg-eu-01.internal';
+  const awsKey = c?.awsAccessKeyId?.trim() || 'AKIAIOSFODNN7EXAMPLE';
+  const awsSecret = c?.awsSecretAccessKey?.trim() || 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+
+  if (p === '/.aws/credentials') {
+    return {
+      contentType: 'text/plain; charset=utf-8',
+      body: [
+        '[default]',
+        `aws_access_key_id = ${awsKey}`,
+        `aws_secret_access_key = ${awsSecret}`,
+        'region = eu-north-1',
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (subtype === 'git') {
+    if (p === '/.git/head') {
+      return { contentType: 'text/plain; charset=utf-8', body: 'ref: refs/heads/main\n' };
+    }
+    return {
+      contentType: 'text/plain; charset=utf-8',
+      body: [
+        '[core]',
+        '\trepositoryformatversion = 0',
+        '\tfilemode = true',
+        '\tbare = false',
+        '\tlogallrefupdates = true',
+        '[remote "origin"]',
+        `\turl = https://git.${dbHost}/ops/dk-mcp-deploy.git`,
+        '\tfetch = +refs/heads/*:refs/remotes/origin/*',
+        '[branch "main"]',
+        '\tremote = origin',
+        '\tmerge = refs/heads/main',
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (subtype === 'sql') {
+    return {
+      contentType: 'text/plain; charset=utf-8',
+      body: [
+        '--',
+        '-- PostgreSQL database dump',
+        '--',
+        `-- Host: ${dbHost}  Database: dkmcp_prod`,
+        'SET statement_timeout = 0;',
+        "SET client_encoding = 'UTF8';",
+        '',
+        'CREATE TABLE public.service_tokens (',
+        '    id integer NOT NULL,',
+        '    name text NOT NULL,',
+        '    rotated_at timestamp with time zone DEFAULT now() NOT NULL',
+        ');',
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (subtype === 'wordpress') {
+    return {
+      contentType: 'text/html; charset=utf-8',
+      body: [
+        '<!doctype html>',
+        '<html lang="en"><head><meta charset="utf-8"><title>Log In &lsaquo; Admin &#8212; WordPress</title></head>',
+        '<body><form name="loginform" id="loginform" action="/wp-login.php" method="post">',
+        '<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" size="20"></p>',
+        '<p><label for="user_pass">Password</label><input type="password" name="pwd" id="user_pass" size="20"></p>',
+        '<p><input type="submit" name="wp-submit" id="wp-submit" value="Log In"></p>',
+        '</form></body></html>',
+        '',
+      ].join('\n'),
+    };
+  }
+
+  if (p === '/actuator/env') {
+    return {
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify({
+        activeProfiles: ['prod'],
+        propertySources: [
+          {
+            name: 'systemEnvironment',
+            properties: {
+              DATABASE_HOST: { value: dbHost },
+              AWS_ACCESS_KEY_ID: { value: awsKey },
+            },
+          },
+        ],
+      }),
+    };
+  }
+
+  return { contentType: 'text/plain; charset=utf-8', body: fakeEnvBody(c) };
 }
 
 export class ManoSpoke {
@@ -436,7 +557,8 @@ export class ManoSpoke {
       return true;
     }
 
-    const saturated = !this.tarpit(res);
+    const payload = fakeDecoyPayload(decoy.subtype, pathname, this.canaries);
+    const saturated = !this.tarpit(res, payload.body, payload.contentType);
     this.record({
       kind: 'decoy_hit',
       severity: 'warning',
@@ -482,15 +604,15 @@ export class ManoSpoke {
     }
   }
 
-  /** Slow-drips a fake .env (max 16 at once). Returns false and sends a 404 when full. */
-  private tarpit(res: ServerResponse): boolean {
+  /** Slow-drips a path-appropriate decoy payload (max 16 at once). Returns false and sends a 404 when full. */
+  private tarpit(res: ServerResponse, body: string, contentType = 'text/plain; charset=utf-8'): boolean {
     if (this.tarpitOpen >= TARPIT_MAX_OPEN) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('Not Found');
       return false;
     }
     this.tarpitOpen += 1;
-    const buf = Buffer.from(fakeEnvBody(this.canaries), 'utf8');
+    const buf = Buffer.from(body, 'utf8');
     let offset = Math.min(buf.length, TARPIT_BURST);
     let closed = false;
     let tick: ReturnType<typeof setInterval> | null = null;
@@ -512,7 +634,7 @@ export class ManoSpoke {
     };
     this.tarpitClosers.add(close);
     res.on('close', close);
-    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     res.write(buf.subarray(0, offset));
     if (offset >= buf.length) {
       close();

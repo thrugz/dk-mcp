@@ -1048,6 +1048,19 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
         return;
       }
 
+      const baseRl = mcpLimiter.check(ip, Date.now(), 1);
+      setRateLimitHeaders(res, baseRl);
+      if (!baseRl.allowed) {
+        res.setHeader('retry-after', String(baseRl.resetSeconds));
+        noteRateLimited(ip, url.pathname, req);
+        sendJson(res, 429, {
+          jsonrpc: '2.0',
+          error: { code: -32000, message: 'Rate limit exceeded. Please slow down.' },
+          id: null,
+        });
+        return;
+      }
+
       const modeParam = url.searchParams.get('mode') ?? undefined;
       const parsedMode: ServerMode | undefined =
         mcpSubpath === 'compact' ? (modeParam ? parseServerMode(modeParam) : 'compact') : parseServerMode(modeParam);
@@ -1095,17 +1108,19 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       }
 
       const batchCost = Array.isArray(parsed.value) ? parsed.value.length : 1;
-      const rl = mcpLimiter.check(ip, Date.now(), batchCost);
-      setRateLimitHeaders(res, rl);
-      if (!rl.allowed) {
-        res.setHeader('retry-after', String(rl.resetSeconds));
-        noteRateLimited(ip, url.pathname, req);
-        sendJson(res, 429, {
-          jsonrpc: '2.0',
-          error: { code: -32000, message: 'Rate limit exceeded. Please slow down.' },
-          id: null,
-        });
-        return;
+      if (batchCost > 1) {
+        const batchRl = mcpLimiter.check(ip, Date.now(), batchCost - 1);
+        setRateLimitHeaders(res, batchRl);
+        if (!batchRl.allowed) {
+          res.setHeader('retry-after', String(batchRl.resetSeconds));
+          noteRateLimited(ip, url.pathname, req);
+          sendJson(res, 429, {
+            jsonrpc: '2.0',
+            error: { code: -32000, message: 'Rate limit exceeded. Please slow down.' },
+            id: null,
+          });
+          return;
+        }
       }
 
       if (inflightMcp >= maxConcurrentMcp) {
