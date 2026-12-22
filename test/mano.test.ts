@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { createManoSpokeFromEnv, fakeEnvBody, isBenignDiscoveryNotFound, ManoSpoke, matchDecoy } from '../src/mano.js';
+import {
+  classifyAttackProbe,
+  createManoSpokeFromEnv,
+  fakeDecoyPayload,
+  fakeEnvBody,
+  isBenignDiscoveryNotFound,
+  ManoSpoke,
+  matchDecoy,
+} from '../src/mano.js';
 import { createPublicHttpApp } from '../src/http-server.js';
 
 function fakeHub() {
@@ -209,6 +217,135 @@ test('mano: MCP OAuth/OIDC discovery 404s and repeated single-path 404s do not t
       .flatMap((c) => (c.body as { events: Array<Record<string, unknown>> }).events);
 
     assert.equal(events.filter((e) => e.kind === 'scanner_sweep').length, 0);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
+test('mano: decoys are path-appropriate and avoid obvious synthetic tells', async () => {
+  const canaries = {
+    awsAccessKeyId: 'AKIACANARYTEST000001',
+    awsSecretAccessKey: 'canarySecretValue123',
+    dbHost: 'c1.canarytokens.com',
+  };
+
+  const envBody = fakeEnvBody(canaries);
+  assert.doesNotMatch(envBody, /changeme|xxxxxxxx/i);
+  assert.match(envBody, /c1\.canarytokens\.com/);
+
+  const gitCfg = fakeDecoyPayload('git', '/.git/config', canaries);
+  assert.equal(gitCfg.contentType, 'text/plain; charset=utf-8');
+  assert.match(gitCfg.body, /\[remote "origin"\]/);
+  assert.match(gitCfg.body, /git\.c1\.canarytokens\.com/);
+  assert.doesNotMatch(gitCfg.body, /fsmonitor|sshCommand|NODE_ENV/i);
+
+  const gitHead = fakeDecoyPayload('git', '/.git/HEAD', canaries);
+  assert.equal(gitHead.body, 'ref: refs/heads/main\n');
+
+  const awsCreds = fakeDecoyPayload('probe', '/.aws/credentials', canaries);
+  assert.match(awsCreds.body, /\[default\]/);
+  assert.match(awsCreds.body, /aws_access_key_id = AKIACANARYTEST000001/);
+
+  const sqlDump = fakeDecoyPayload('sql', '/backup.sql', canaries);
+  assert.match(sqlDump.body, /PostgreSQL database dump/);
+  assert.match(sqlDump.body, /c1\.canarytokens\.com/);
+
+  const wpLogin = fakeDecoyPayload('wordpress', '/wp-login.php', canaries);
+  assert.equal(wpLogin.contentType, 'text/html; charset=utf-8');
+  assert.match(wpLogin.body, /name="loginform"/);
+
+  const actuator = fakeDecoyPayload('probe', '/actuator/env', canaries);
+  assert.equal(actuator.contentType, 'application/json; charset=utf-8');
+  const parsedActuator = JSON.parse(actuator.body) as { activeProfiles: string[] };
+  assert.deepEqual(parsedActuator.activeProfiles, ['prod']);
+
+  const hub = fakeHub();
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl, canaries });
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    const maze = await fetch(`${base}/api/internal/agent-token`);
+    assert.equal(maze.status, 200);
+    const body = (await maze.json()) as { token: string; token_type: string };
+    assert.equal(body.token_type, 'Bearer');
+    assert.match(body.token, /^dk_int_[A-Za-z0-9_-]{20,}$/);
+    assert.doesNotMatch(body.token, /^mano_|xxxxxxxx/i);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
+test('mano: broadened probe classifier catches SSTI and unhardened scanners without flagging legitimate MCP clients', () => {
+  assert.equal(classifyAttackProbe('/search?q={{7*7}}', null), 'ssti');
+  assert.equal(classifyAttackProbe('/search?q=%7b%7b7*7%7d%7d', null), 'ssti');
+  assert.equal(classifyAttackProbe('/search?q=${7+7}', null), 'ssti');
+  assert.equal(classifyAttackProbe('/search?q=<%=7*7%>', null), 'ssti');
+
+  assert.equal(classifyAttackProbe('/', 'artex-update-check'), 'bad_ua');
+  assert.equal(classifyAttackProbe('/', 'ARTEX/0.7.2'), 'bad_ua');
+  assert.equal(classifyAttackProbe('/', 'Nuclei - Open-source project (github.com/projectdiscovery/nuclei)'), 'bad_ua');
+  assert.equal(classifyAttackProbe('/', 'subfinder/2.6.7'), 'bad_ua');
+  assert.equal(classifyAttackProbe('/', 'Dalfox/2.9.2'), 'bad_ua');
+
+  // Must not false-positive on legitimate MCP / HTTP clients
+  assert.equal(classifyAttackProbe('/mcp', 'python-httpx/0.28.1'), null);
+  assert.equal(classifyAttackProbe('/mcp', 'codex-mcp-client/0.179.0'), null);
+  assert.equal(classifyAttackProbe('/mcp', 'smartex-client/1.0'), null);
+});
+
+test('mano + http: /mcp rate limit enforces quota before parsing invalid requests and charges full batch cost', async () => {
+  const hub = fakeHub();
+  const mano = new ManoSpoke({ hubUrl: 'https://mano.example', token: 'tok', fetchImpl: hub.fetchImpl });
+  const app = createPublicHttpApp({ mano, rateLimitPerMin: 2, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    // 1) Invalid POSTs (bad mode, bad content-type) consume quota and trigger 429 + rate_limited on the 3rd attempt
+    const r1 = await fetch(`${base}/mcp?mode=invalid`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.10' },
+      body: '{}',
+    });
+    assert.equal(r1.status, 400);
+    assert.equal(r1.headers.get('ratelimit-remaining'), '1');
+
+    const r2 = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'x-forwarded-for': '198.51.100.10' },
+      body: 'not json',
+    });
+    assert.equal(r2.status, 415);
+    assert.equal(r2.headers.get('ratelimit-remaining'), '0');
+
+    const r3 = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'x-forwarded-for': '198.51.100.10' },
+      body: 'still fuzzing',
+    });
+    assert.equal(r3.status, 429);
+
+    // 2) Batch of 3 calls from a fresh IP exceeds rateLimitPerMin=2 (1 charged up front + 2 extra denied)
+    const batchRes = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-forwarded-for': '198.51.100.20',
+      },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+        { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} },
+      ]),
+    });
+    assert.equal(batchRes.status, 429);
+
+    await mano.flush();
+    const events = hub.calls
+      .filter((c) => c.url.endsWith('/v1/events'))
+      .flatMap((c) => (c.body as { events: Array<Record<string, unknown>> }).events);
+    assert.equal(events.filter((e) => e.kind === 'rate_limited').length, 2);
   } finally {
     await mano.stop();
     await new Promise<void>((r) => app.close(() => r()));
