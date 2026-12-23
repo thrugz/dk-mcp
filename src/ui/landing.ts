@@ -723,7 +723,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       privacyH2: 'Privacy, GDPR & reliability',
       privacySub: 'Built in Copenhagen on European infrastructure — separated cleanly between public data and your private life, and continuously verified automatically.',
       p1Title: 'GDPR by design',
-      p1Body: 'The hosted service is stateless and read-only. No accounts, no cookies, no analytics profiles, and no personal data stored.',
+      p1Body: 'Stateless and read-only. No accounts, no cookies, and no personal data stored. Basic EU-hosted visit and click counts use daily rotating hashes with no raw IPs or cross-day profiles, and honour Do Not Track and Global Privacy Control.',
       p2Title: 'European infrastructure',
       p2Body: 'Hosted in Europe at dkmcp.dk and open-source (MIT) so anyone can inspect the code or self-host.',
       p3Title: 'Private stays on your machine',
@@ -2319,7 +2319,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       privacyH2: 'Privatliv, GDPR & driftssikkerhed',
       privacySub: 'Bygget i København på europæisk infrastruktur — med klar adskillelse mellem offentlige data og dit privatliv, og løbende automatisk verificeret.',
       p1Title: 'GDPR fra start',
-      p1Body: 'Den hostede tjeneste er stateless og read-only. Ingen konti, ingen cookies, ingen sporing og ingen gemte persondata.',
+      p1Body: 'Stateless og skrivebeskyttet. Ingen konti, ingen cookies og ingen gemte persondata. Enkel EU-hostet besøgs- og klikstatistik bruger dagligt roterende hashes uden rå IP-adresser eller profiler på tværs af dage og respekterer Do Not Track og Global Privacy Control.',
       p2Title: 'Europæisk infrastruktur',
       p2Body: 'Hostet i Europa på dkmcp.dk og udgivet som open-source (MIT), så alle kan gennemgå koden eller selv hoste den.',
       p3Title: 'Privat bliver på din maskine',
@@ -4006,7 +4006,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
           },
           {
             q: 'Gemmer dkmcp.dk persondata eller cookies?',
-            a: 'Nej. Den hostede server på dkmcp.dk/mcp er 100 % stateless, skrivebeskyttet og uden login, cookies eller brugertracking. Personlige moduler som Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personlig, Oase, Tradera og Facebook Marketplace kører udelukkende lokalt på din egen computer.',
+            a: 'Nej. Den hostede server på dkmcp.dk/mcp er stateless og skrivebeskyttet uden konti, cookies eller gemte persondata. Enkel, cookiefri besøgs- og klikstatistik kører på EU-servere med dagligt roterende hashes (uden rå IP-adresser eller profiler på tværs af dage) og respekterer Do Not Track og Global Privacy Control. Personlige moduler som Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personlig, Oase, Tradera og Facebook Marketplace kører udelukkende lokalt på din egen computer.',
           },
           {
             q: 'Hvilke AI-klienter virker med DK-MCP?',
@@ -4020,7 +4020,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
           },
           {
             q: 'Does dkmcp.dk store personal data or use cookies?',
-            a: 'No. The hosted server at dkmcp.dk/mcp is stateless, read-only, and runs with zero login, zero cookies, and zero user tracking. Personal connectors such as Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personal, Oase, Tradera, and Facebook Marketplace run 100% locally on your own machine.',
+            a: 'No. The hosted server at dkmcp.dk/mcp is stateless and read-only, with no accounts, no cookies, and no personal data stored. Basic cookie-free visit and click counts run on EU servers with daily rotating hashes (no raw IPs or cross-day profiles) and honour Do Not Track and Global Privacy Control. Personal connectors such as Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personal, Oase, Tradera, and Facebook Marketplace run 100% locally on your own machine.',
           },
           {
             q: 'Which AI clients work with DK-MCP?',
