@@ -723,7 +723,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       privacyH2: 'Privacy, GDPR & reliability',
       privacySub: 'Built in Copenhagen on European infrastructure — separated cleanly between public data and your private life, and continuously verified automatically.',
       p1Title: 'GDPR by design',
-      p1Body: 'The hosted service is stateless and read-only. No accounts, no cookies, no analytics profiles, and no personal data stored.',
+      p1Body: 'Stateless and read-only. No accounts, no cookies, and no personal data stored. Basic EU-hosted visit and click counts use daily rotating hashes with no raw IPs or cross-day profiles, and honour Do Not Track and Global Privacy Control.',
       p2Title: 'European infrastructure',
       p2Body: 'Hosted in Europe at dkmcp.dk and open-source (MIT) so anyone can inspect the code or self-host.',
       p3Title: 'Private stays on your machine',
@@ -2319,7 +2319,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       privacyH2: 'Privatliv, GDPR & driftssikkerhed',
       privacySub: 'Bygget i København på europæisk infrastruktur — med klar adskillelse mellem offentlige data og dit privatliv, og løbende automatisk verificeret.',
       p1Title: 'GDPR fra start',
-      p1Body: 'Den hostede tjeneste er stateless og read-only. Ingen konti, ingen cookies, ingen sporing og ingen gemte persondata.',
+      p1Body: 'Stateless og skrivebeskyttet. Ingen konti, ingen cookies og ingen gemte persondata. Enkel EU-hostet besøgs- og klikstatistik bruger dagligt roterende hashes uden rå IP-adresser eller profiler på tværs af dage og respekterer Do Not Track og Global Privacy Control.',
       p2Title: 'Europæisk infrastruktur',
       p2Body: 'Hostet i Europa på dkmcp.dk og udgivet som open-source (MIT), så alle kan gennemgå koden eller selv hoste den.',
       p3Title: 'Privat bliver på din maskine',
@@ -3747,6 +3747,7 @@ export interface RenderLandingOptions {
   pulse?: DenmarkPulseSnapshot | null;
   stats?: Omit<PublicStatsResponse, 'pulse'> | null;
   now?: Date;
+  analyticsEnabled?: boolean;
 }
 
 function fmtComma(n: number, digits: number): string {
@@ -4005,7 +4006,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
           },
           {
             q: 'Gemmer dkmcp.dk persondata eller cookies?',
-            a: 'Nej. Den hostede server på dkmcp.dk/mcp er 100 % stateless, skrivebeskyttet og uden login, cookies eller brugertracking. Personlige moduler som Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personlig, Oase, Tradera og Facebook Marketplace kører udelukkende lokalt på din egen computer.',
+            a: 'Nej. Den hostede server på dkmcp.dk/mcp er stateless og skrivebeskyttet uden konti, cookies eller gemte persondata. Enkel, cookiefri besøgs- og klikstatistik kører på EU-servere med dagligt roterende hashes (uden rå IP-adresser eller profiler på tværs af dage) og respekterer Do Not Track og Global Privacy Control. Personlige moduler som Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personlig, Oase, Tradera og Facebook Marketplace kører udelukkende lokalt på din egen computer.',
           },
           {
             q: 'Hvilke AI-klienter virker med DK-MCP?',
@@ -4019,7 +4020,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
           },
           {
             q: 'Does dkmcp.dk store personal data or use cookies?',
-            a: 'No. The hosted server at dkmcp.dk/mcp is stateless, read-only, and runs with zero login, zero cookies, and zero user tracking. Personal connectors such as Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personal, Oase, Tradera, and Facebook Marketplace run 100% locally on your own machine.',
+            a: 'No. The hosted server at dkmcp.dk/mcp is stateless and read-only, with no accounts, no cookies, and no personal data stored. Basic cookie-free visit and click counts run on EU servers with daily rotating hashes (no raw IPs or cross-day profiles) and honour Do Not Track and Global Privacy Control. Personal connectors such as Bank (PSD2), Aula (MitID), Holdsport, Nemlig, Theta personal, Oase, Tradera, and Facebook Marketplace run 100% locally on your own machine.',
           },
           {
             q: 'Which AI clients work with DK-MCP?',
@@ -7033,7 +7034,7 @@ export function renderLandingPage(opts: RenderLandingOptions): { html: string; s
       .why-plug-group, .why-face-on, .why-face-off, .why-bubble-on, .why-bubble-off, .why-qmarks, .why-cord-on, .why-cord-off { transition: none !important; }
       .why-pulse-main, .why-pulse-return, .why-branch-pulse, .why-branch-back { opacity: 0 !important; }
     }
-  </style>
+  </style>${opts.analyticsEnabled ? '\n  <script defer src="/a.js" data-site="proxy" data-api="/a/track"></script>' : ''}
 </head>
 <body>
   ${SKARNLABS_SHARDS_HTML}
@@ -9677,8 +9678,16 @@ ${pubTilesHtml}
         if (!target) return;
 
         const langBtn = target.closest('[data-lang]');
+        const trackAnalytics = (name, props) => {
+          try {
+            if (typeof window.manoTrack === 'function') window.manoTrack(name, props || {});
+          } catch {}
+        };
+
         if (langBtn) {
-          setLang(langBtn.getAttribute('data-lang'));
+          const nextLang = langBtn.getAttribute('data-lang');
+          setLang(nextLang);
+          if (nextLang) trackAnalytics('lang_switch', { lang: nextLang });
           return;
         }
 
@@ -9700,12 +9709,15 @@ ${pubTilesHtml}
 
         if (target.closest('#heroCopyBtn')) {
           copyHeroUrl();
+          trackAnalytics('copy_mcp_url', { via: 'hero' });
           return;
         }
 
         const wizEdBtn = target.closest('[data-wiz-edition]');
         if (wizEdBtn) {
-          chooseWizardEdition(wizEdBtn.getAttribute('data-wiz-edition'));
+          const ed = wizEdBtn.getAttribute('data-wiz-edition');
+          chooseWizardEdition(ed);
+          if (ed) trackAnalytics('wizard_edition', { edition: ed });
           return;
         }
 
@@ -9741,25 +9753,33 @@ ${pubTilesHtml}
 
         const pillBtn = target.closest('[data-client-pill]');
         if (pillBtn) {
-          openClientSetup(pillBtn.getAttribute('data-client-pill'));
+          const client = pillBtn.getAttribute('data-client-pill');
+          openClientSetup(client);
+          if (client) trackAnalytics('client_select', { client, via: 'wizard' });
           return;
         }
 
         const tabBtn = target.closest('[data-client-tab]');
         if (tabBtn) {
-          selectClientTab(tabBtn.getAttribute('data-client-tab'), true);
+          const client = tabBtn.getAttribute('data-client-tab');
+          selectClientTab(client, true);
+          if (client) trackAnalytics('client_select', { client, via: 'tabs' });
           return;
         }
 
         const copySnippetBtn = target.closest('[data-copy-snippet]');
         if (copySnippetBtn) {
-          copyClientSnippet(Number(copySnippetBtn.getAttribute('data-copy-snippet')), copySnippetBtn);
+          const idx = Number(copySnippetBtn.getAttribute('data-copy-snippet'));
+          copyClientSnippet(idx, copySnippetBtn);
+          trackAnalytics('copy_snippet', { index: Number.isFinite(idx) ? idx : 0 });
           return;
         }
 
         const presetBtn = target.closest('[data-bundle-preset]');
         if (presetBtn) {
-          applyBundlePreset(presetBtn.getAttribute('data-bundle-preset'));
+          const bundle = presetBtn.getAttribute('data-bundle-preset');
+          applyBundlePreset(bundle);
+          if (bundle) trackAnalytics('bundle_preset', { bundle });
           return;
         }
 
@@ -9783,7 +9803,9 @@ ${pubTilesHtml}
 
         const wfBtn = target.closest('[data-workflow]');
         if (wfBtn) {
-          openWorkflow(wfBtn.getAttribute('data-workflow'));
+          const wf = wfBtn.getAttribute('data-workflow');
+          openWorkflow(wf);
+          if (wf) trackAnalytics('workflow_open', { workflow: wf });
           return;
         }
 
@@ -9801,7 +9823,9 @@ ${pubTilesHtml}
         const svcInfoBtn = target.closest('[data-service-info]');
         if (svcInfoBtn) {
           ev.stopPropagation();
-          openService(svcInfoBtn.getAttribute('data-service-info'));
+          const svc = svcInfoBtn.getAttribute('data-service-info');
+          openService(svc);
+          if (svc) trackAnalytics('service_open', { service: svc });
           return;
         }
 
@@ -9813,19 +9837,23 @@ ${pubTilesHtml}
 
         const svcBtn = target.closest('[data-service]');
         if (svcBtn) {
-          openService(svcBtn.getAttribute('data-service'));
+          const svc = svcBtn.getAttribute('data-service');
+          openService(svc);
+          if (svc) trackAnalytics('service_open', { service: svc });
           return;
         }
 
         const installBtn = target.closest('#installCopyBtn');
         if (installBtn) {
           copyText('curl -fsSL ' + CANONICAL_ORIGIN + '/install.sh | sh', COPY[LANG].copiedInstaller, installBtn);
+          trackAnalytics('copy_installer', {});
           return;
         }
 
         const shareLink = target.closest('a[data-share]');
         if (shareLink) {
           const network = shareLink.getAttribute('data-share');
+          if (network) trackAnalytics('share_click', { network });
           if (network === 'theta' || network === 'meningspunktet') {
             const dict = COPY[LANG];
             const post = dict.sharePostText + '\\n' + getShareUrl();
@@ -9838,11 +9866,13 @@ ${pubTilesHtml}
         const copyLinkBtn = target.closest('#shareCopyLinkBtn, #quietCopyBtn');
         if (copyLinkBtn) {
           copyText(getShareUrl(), COPY[LANG].shareCopiedLink, copyLinkBtn);
+          trackAnalytics('share_click', { network: 'copy_link' });
           return;
         }
 
         const nativeShareBtn = target.closest('#shareNativeBtn');
         if (nativeShareBtn && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          trackAnalytics('share_click', { network: 'native' });
           const dict = COPY[LANG];
           navigator.share({
             title: dict.sharePostTitle,

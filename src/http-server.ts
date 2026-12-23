@@ -48,10 +48,13 @@ import { renderLandingPage } from './ui/landing.js';
 import { detectLang } from './ui/i18n.js';
 import { VERSION } from './version.js';
 import { createManoSpokeFromEnv, ManoSpoke } from './mano.js';
+import { createManoAnalyticsFromEnv, ManoAnalyticsProxy } from './analytics.js';
 
 export interface HttpServerOptions {
   /** M.A.N.O. Hub spoke; undefined = build from MANO_HUB_URL/MANO_HUB_TOKEN, null = off. */
   mano?: ManoSpoke | null;
+  /** M.A.N.O. first-party analytics proxy; undefined = build from MANO_HUB_URL/MANO_ANALYTICS_TOKEN, null = off. */
+  analytics?: ManoAnalyticsProxy | null;
   port?: number;
   host?: string;
   corsOrigin?: string;
@@ -237,7 +240,13 @@ function isHttpsRequest(req: IncomingMessage): boolean {
   return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
 }
 
-function setBaseSecurityHeaders(res: ServerResponse, req: IncomingMessage, kind: 'html' | 'api', scriptHash?: string): void {
+function setBaseSecurityHeaders(
+  res: ServerResponse,
+  req: IncomingMessage,
+  kind: 'html' | 'api',
+  scriptHash?: string,
+  allowSelfScript = false,
+): void {
   const https = isHttpsRequest(req);
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('x-frame-options', 'DENY');
@@ -248,9 +257,16 @@ function setBaseSecurityHeaders(res: ServerResponse, req: IncomingMessage, kind:
     res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
   }
   if (kind === 'html') {
+    const scriptSrc = scriptHash
+      ? allowSelfScript
+        ? `script-src 'self' ${scriptHash}`
+        : `script-src ${scriptHash}`
+      : allowSelfScript
+        ? "script-src 'self'"
+        : "script-src 'none'";
     const cspParts = [
       "default-src 'none'",
-      scriptHash ? `script-src ${scriptHash}` : "script-src 'none'",
+      scriptSrc,
       "style-src 'self' 'unsafe-inline'",
       "font-src 'self'",
       "img-src 'self' data:",
@@ -625,6 +641,8 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
 
   const mano = opts.mano === undefined ? createManoSpokeFromEnv(process.env, VERSION) : opts.mano;
   mano?.start();
+  const analytics = opts.analytics === undefined ? createManoAnalyticsFromEnv(process.env) : opts.analytics;
+  const analyticsLimiter = new RateLimiter(rateLimit <= 0 ? 0 : Math.max(120, readRateLimit));
   const noteRateLimited = (ip: string, path: string, req: IncomingMessage) =>
     mano?.record({
       kind: 'rate_limited',
@@ -719,6 +737,33 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
         { 'cache-control': 'no-store' },
         headOnly,
       );
+      return;
+    }
+
+    if (url.pathname === '/a.js' && isRead) {
+      setBaseSecurityHeaders(res, req, 'api');
+      if (!analytics?.enabled) {
+        sendBody(req, res, 404, 'text/plain; charset=utf-8', '', { 'cache-control': 'no-store' });
+        return;
+      }
+      await analytics.serveScript(req, res);
+      return;
+    }
+
+    if (url.pathname === '/a/track' && method === 'POST') {
+      setBaseSecurityHeaders(res, req, 'api');
+      if (!analytics?.enabled) {
+        res.writeHead(202, { 'cache-control': 'no-store' });
+        res.end();
+        return;
+      }
+      const rl = analyticsLimiter.check(ip);
+      if (!rl.allowed) {
+        res.writeHead(202, { 'cache-control': 'no-store' });
+        res.end();
+        return;
+      }
+      await analytics.handleTrack(req, res, ip);
       return;
     }
 
@@ -916,7 +961,10 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
         sendJson(res, 429, { error: 'Rate limit exceeded. Please slow down.' }, { 'retry-after': String(rl.resetSeconds) }, headOnly);
         return;
       }
-      if (!headOnly) stats.recordInstallFetch();
+      if (!headOnly) {
+        stats.recordInstallFetch();
+        analytics?.trackServerEvent({ name: 'install_script_fetch', path: '/install.sh' });
+      }
       sendBody(req, res, 200, 'text/x-shellscript; charset=utf-8', INSTALL_SH, {
         'cache-control': 'public, max-age=300',
       });
@@ -951,6 +999,7 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
         const lang = detectLang(req.headers['accept-language'], explicitLang);
         const pulseSnap = await getSsrPulse();
         const statsSnap = stats.snapshot();
+        const analyticsEnabled = Boolean(analytics?.enabled);
         const { html, scriptHash } = renderLandingPage({
           mcpUrl,
           version: VERSION,
@@ -958,8 +1007,9 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
           explicitLang,
           pulse: pulseSnap,
           stats: statsSnap,
+          analyticsEnabled,
         });
-        setBaseSecurityHeaders(res, req, 'html', scriptHash);
+        setBaseSecurityHeaders(res, req, 'html', scriptHash, analyticsEnabled);
         sendBody(req, res, 200, 'text/html; charset=utf-8', html, {
           'cache-control': 'public, max-age=60, stale-while-revalidate=300',
           vary: 'Accept, Accept-Language',
@@ -1156,7 +1206,12 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
           websiteUrl: publicOrigin,
           services: selection.services,
           mode: parsedMode,
-          onToolCall: isBg ? undefined : (toolName) => { stats.recordToolCall(toolName); },
+          onToolCall: isBg
+            ? undefined
+            : (toolName) => {
+                stats.recordToolCall(toolName);
+                analytics?.trackServerEvent({ name: 'mcp_tool_call', path: url.pathname, props: { tool: toolName } });
+              },
         });
         transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await mcpServer.connect(transport);
