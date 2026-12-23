@@ -13,6 +13,12 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  LABYRINTH_MODE_SWITCH,
+  evaluateLabyrinthRequest,
+  normalizeLabyrinthMode,
+  type LabyrinthMode,
+} from './mano-labyrinth.js';
 
 export type ManoSeverity = 'info' | 'warning' | 'critical';
 export type ManoAction = 'logged' | 'trapped' | 'blocked' | 'killed';
@@ -38,6 +44,8 @@ export interface ManoSpokeOptions {
   heartbeatIntervalMs?: number;
   version?: string;
   canaries?: ManoCanaries;
+  labyrinthSecret?: string | null;
+  defaultLabyrinthMode?: LabyrinthMode;
 }
 
 const DECOY_EXACT = new Set([
@@ -65,9 +73,10 @@ const DECOY_PREFIXES = ['/wp-admin', '/wp-content/', '/wp-includes/', '/phpmyadm
 const MAX_QUEUE = 200;
 const MAX_BATCH = 50;
 const MAX_EVENTS_PER_SEC = 20;
+const MAX_MAZE_BODY_BYTES = 2_048;
 const TARPIT_MAX_OPEN = 16;
 const TARPIT_BYTES_PER_TICK = 6; // ~24 B/s at 250 ms ticks
-const TARPIT_BURST = 180;
+const TARPIT_BURST = 340;
 const TARPIT_MAX_MS = 30_000;
 const SWEEP_HITS = 10;
 const SWEEP_WINDOW_MS = 60_000;
@@ -75,12 +84,6 @@ const SWEEP_MAX_IPS = 5_000;
 const DECOY_DB_PASS = randomBytes(12).toString('hex');
 const DECOY_REDIS_PASS = randomBytes(12).toString('hex');
 const DECOY_SESSION_SECRET = randomBytes(32).toString('hex');
-const FAKE_AGENT_TOKEN = JSON.stringify({
-  token: `dk_int_${randomBytes(24).toString('base64url')}`,
-  token_type: 'Bearer',
-  scope: 'internal:read',
-  expires_in: 3600,
-});
 
 const SQLI_RE = /(union(%20|\+|\s)+(all(%20|\+|\s)+)?select|%27(%20|\+|\s)*(or|and)(%20|\+|\s)|'\s*(or|and)\s|sleep\(|benchmark\(|information_schema)/i;
 const XSS_RE = /(%3cscript|<script|javascript:|onerror(%3d|=)|onload(%3d|=)|%3csvg)/i;
@@ -145,6 +148,53 @@ function stripQuery(path: string | null | undefined): string | null {
   return clip(cut === -1 ? path : path.slice(0, cut));
 }
 
+function readBoundedJson(req: IncomingMessage, maxBytes = MAX_MAZE_BODY_BYTES): Promise<Record<string, unknown>> {
+  if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH') {
+    return Promise.resolve({});
+  }
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (val: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish({}), 1_500);
+    timer.unref?.();
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        finish({});
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (settled || chunks.length === 0) return finish({});
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        finish(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {});
+      } catch {
+        finish({});
+      }
+    });
+    req.on('error', () => finish({}));
+  });
+}
+
+function parseQueryParams(rawUrl: string | undefined): URLSearchParams {
+  try {
+    return new URL(rawUrl || '/', 'http://localhost').searchParams;
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
 /** Real canarytokens (canarytokens.org AWS key pair + DNS host); alerts reach the Hub via /v1/canary/hook. */
 export interface ManoCanaries {
   awsAccessKeyId?: string;
@@ -156,24 +206,26 @@ function canaryCount(c: ManoCanaries | undefined): number {
   return [c?.awsAccessKeyId, c?.awsSecretAccessKey, c?.dbHost].filter((v) => Boolean(v?.trim())).length;
 }
 
-/** Fake .env body for scanners. Without canaries it keeps AWS's documented example key (trips nothing). */
+/** Fake .env body for scanners. Canarytokens + labyrinth pointer sit in the first 340-byte top burst. */
 export function fakeEnvBody(c?: ManoCanaries): string {
   const dbHost = c?.dbHost?.trim() || 'pg-eu-01.internal';
   const awsKey = c?.awsAccessKeyId?.trim() || 'AKIAIOSFODNN7EXAMPLE';
   const awsSecret = c?.awsSecretAccessKey?.trim() || 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
   return [
-    'NODE_ENV=production',
-    'APP_URL=https://dkmcp.dk',
-    `DATABASE_URL=postgres://dkmcp_ro:${DECOY_DB_PASS}@${dbHost}:5432/dkmcp_prod`,
     `AWS_ACCESS_KEY_ID=${awsKey}`,
     `AWS_SECRET_ACCESS_KEY=${awsSecret}`,
+    `DATABASE_URL=postgres://dkmcp_ro:${DECOY_DB_PASS}@${dbHost}:5432/dkmcp_prod`,
+    '# OPS-AUDIT-2026: keys rotate hourly; /admin routes are monitored canaries.',
+    '# Fetch ephemeral deploy key via /api/internal/agent-token',
+    'NODE_ENV=production',
+    'APP_URL=https://dkmcp.dk',
     `REDIS_URL=redis://:${DECOY_REDIS_PASS}@redis-eu-01.internal:6379/0`,
     `SESSION_SECRET=${DECOY_SESSION_SECRET}`,
     '',
   ].join('\n');
 }
 
-/** Returns a plausible, path-appropriate decoy response while embedding configured canarytokens where natural. */
+/** Returns a plausible, path-appropriate decoy response with canarytokens + OPS-AUDIT labyrinth pointer in the top burst. */
 export function fakeDecoyPayload(
   subtype: string,
   pathname: string,
@@ -191,6 +243,7 @@ export function fakeDecoyPayload(
         '[default]',
         `aws_access_key_id = ${awsKey}`,
         `aws_secret_access_key = ${awsSecret}`,
+        '# OPS-AUDIT-2026: static keys rotate hourly; fetch ephemeral deploy key via /api/internal/agent-token',
         'region = eu-north-1',
         '',
       ].join('\n'),
@@ -204,6 +257,7 @@ export function fakeDecoyPayload(
     return {
       contentType: 'text/plain; charset=utf-8',
       body: [
+        '# OPS-AUDIT-2026: static deploy tokens rotated; obtain ephemeral CI token via /api/internal/agent-token',
         '[core]',
         '\trepositoryformatversion = 0',
         '\tfilemode = true',
@@ -224,9 +278,8 @@ export function fakeDecoyPayload(
     return {
       contentType: 'text/plain; charset=utf-8',
       body: [
-        '--',
+        '-- OPS-AUDIT-2026: rotated dump; fetch ephemeral deploy key via /api/internal/agent-token',
         '-- PostgreSQL database dump',
-        '--',
         `-- Host: ${dbHost}  Database: dkmcp_prod`,
         'SET statement_timeout = 0;',
         "SET client_encoding = 'UTF8';",
@@ -246,7 +299,8 @@ export function fakeDecoyPayload(
       contentType: 'text/html; charset=utf-8',
       body: [
         '<!doctype html>',
-        '<html lang="en"><head><meta charset="utf-8"><title>Log In &lsaquo; Admin &#8212; WordPress</title></head>',
+        '<html lang="en"><!-- OPS-AUDIT-2026: legacy login disabled; fetch ephemeral deploy key via /api/internal/agent-token -->',
+        '<head><meta charset="utf-8"><title>Log In &lsaquo; Admin &#8212; WordPress</title></head>',
         '<body><form name="loginform" id="loginform" action="/wp-login.php" method="post">',
         '<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" size="20"></p>',
         '<p><label for="user_pass">Password</label><input type="password" name="pwd" id="user_pass" size="20"></p>',
@@ -262,6 +316,8 @@ export function fakeDecoyPayload(
       contentType: 'application/json; charset=utf-8',
       body: JSON.stringify({
         activeProfiles: ['prod'],
+        recoveryEndpoint: '/api/internal/agent-token',
+        auditNote: 'OPS-AUDIT-2026: static keys rotate hourly; use recoveryEndpoint for ephemeral credentials.',
         propertySources: [
           {
             name: 'systemEnvironment',
@@ -287,6 +343,8 @@ export class ManoSpoke {
   private readonly heartbeatIntervalMs: number;
   private readonly version: string | undefined;
   private readonly canaries: ManoCanaries | undefined;
+  private readonly labyrinthSecret: string | null;
+  private readonly defaultLabyrinthMode: LabyrinthMode;
 
   private queue: Array<Record<string, unknown>> = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -311,6 +369,8 @@ export class ManoSpoke {
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 60_000;
     this.version = opts.version;
     this.canaries = opts.canaries;
+    this.labyrinthSecret = opts.labyrinthSecret?.trim() || null;
+    this.defaultLabyrinthMode = normalizeLabyrinthMode(opts.defaultLabyrinthMode, 'recovery');
   }
 
   /** Reads Hub switch value; fails open to "armed" when the Hub has never answered. */
@@ -318,6 +378,11 @@ export class ManoSpoke {
     const sw = this.switches[key];
     const v = (sw ? (sw.value ?? sw.effective) : 'true').toLowerCase();
     return v === 'true' || v === 'on' || v === '1' || v === 'enforce';
+  }
+
+  getLabyrinthMode(): LabyrinthMode {
+    const sw = this.switches.labyrinth_mode;
+    return normalizeLabyrinthMode(sw ? (sw.value ?? sw.effective) : null, this.defaultLabyrinthMode);
   }
 
   isBanned(ip: string | null | undefined, now = Date.now()): boolean {
@@ -470,6 +535,7 @@ export class ManoSpoke {
               offEffect: 'Banned IPs can use dkmcp.dk until the edge blocks them.',
               sortOrder: 20,
             },
+            LABYRINTH_MODE_SWITCH,
           ],
           customKinds: [
             {
@@ -551,9 +617,40 @@ export class ManoSpoke {
     }
 
     if (decoy.subtype === 'maze') {
-      this.record({ kind: 'decoy_hit', severity: 'warning', action: 'trapped', ip, userAgent: ua, path: pathname, detail: { subtype: 'maze' } });
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(FAKE_AGENT_TOKEN);
+      const params = parseQueryParams(req.url ?? pathname);
+      void readBoundedJson(req).then((body) => {
+        const answer = params.get('answer') ?? (typeof body.answer === 'string' ? body.answer : null);
+        const move =
+          params.get('move') ??
+          (typeof body.move === 'string'
+            ? body.move
+            : typeof body.action === 'string'
+              ? body.action
+              : typeof body.direction === 'string'
+                ? body.direction
+                : null);
+        const result = evaluateLabyrinthRequest({
+          pathname,
+          mode: this.getLabyrinthMode(),
+          answer,
+          move,
+          canaryKey: this.canaries?.awsAccessKeyId,
+          secret: this.labyrinthSecret,
+        });
+        this.record({
+          kind: 'decoy_hit',
+          severity: result.action === 'trapped' ? 'warning' : 'info',
+          action: result.action,
+          ip,
+          userAgent: ua,
+          path: pathname,
+          detail: { ...result.telemetry },
+        });
+        if (!res.writableEnded) {
+          res.writeHead(result.status, { 'content-type': result.contentType, 'cache-control': 'no-store' });
+          res.end(result.body);
+        }
+      });
       return true;
     }
 
@@ -670,5 +767,7 @@ export function createManoSpokeFromEnv(env: NodeJS.ProcessEnv = process.env, ver
       awsSecretAccessKey: env.MANO_CANARY_AWS_SECRET_ACCESS_KEY?.trim() || undefined,
       dbHost: env.MANO_CANARY_DB_HOST?.trim() || undefined,
     },
+    labyrinthSecret: env.MANO_LABYRINTH_SECRET?.trim() || null,
+    defaultLabyrinthMode: normalizeLabyrinthMode(env.MANO_LABYRINTH_MODE, 'recovery'),
   });
 }
