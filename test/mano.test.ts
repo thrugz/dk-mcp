@@ -11,6 +11,7 @@ import {
   matchDecoy,
 } from '../src/mano.js';
 import { createPublicHttpApp } from '../src/http-server.js';
+import { computeRecoveryChallengeAnswer } from '../src/mano-labyrinth.js';
 
 function fakeHub() {
   const calls: Array<{ url: string; method: string; body: unknown }> = [];
@@ -138,7 +139,10 @@ test('mano: agent-token maze, attack probes, and 404 scanner sweeps are reported
   try {
     const maze = await fetch(`${base}/api/internal/agent-token`);
     assert.equal(maze.status, 200);
-    assert.match(await maze.text(), /"token"/);
+    const mazeJson = (await maze.json()) as { status: string; stage: number; next: string };
+    assert.equal(mazeJson.status, 'challenge_required');
+    assert.equal(mazeJson.stage, 1);
+    assert.match(mazeJson.next, /^\/api\/internal\/agent-token\//);
 
     assert.equal((await fetch(`${base}/products?id=1%27%20OR%20%271`)).status, 403);
     assert.equal((await fetch(`${base}/search?q=%3Cscript%3Ealert(1)%3C/script%3E`)).status, 403);
@@ -267,10 +271,11 @@ test('mano: decoys are path-appropriate and avoid obvious synthetic tells', asyn
   try {
     const maze = await fetch(`${base}/api/internal/agent-token`);
     assert.equal(maze.status, 200);
-    const body = (await maze.json()) as { token: string; token_type: string };
-    assert.equal(body.token_type, 'Bearer');
-    assert.match(body.token, /^dk_int_[A-Za-z0-9_-]{20,}$/);
-    assert.doesNotMatch(body.token, /^mano_|xxxxxxxx/i);
+    const body = (await maze.json()) as { status: string; stage: number; next: string };
+    assert.equal(body.status, 'challenge_required');
+    assert.equal(body.stage, 1);
+    assert.match(body.next, /^\/api\/internal\/agent-token\/[A-Za-z0-9_-]+\.[0-9a-f]{32}$/);
+    assert.doesNotMatch(JSON.stringify(body), /honeypot|straffeloven|xxxxxxxx/i);
   } finally {
     await mano.stop();
     await new Promise<void>((r) => app.close(() => r()));
@@ -351,5 +356,126 @@ test('mano + http: /mcp rate limit enforces quota before parsing invalid request
     await new Promise<void>((r) => app.close(() => r()));
   }
 });
+
+test('mano: decoy payloads embed canarytokens and labyrinth pointer inside the first 340-byte top burst', () => {
+  const canaries = {
+    awsAccessKeyId: 'AKIACANARYTEST987654',
+    awsSecretAccessKey: 'canarySecretValue123',
+    dbHost: 'c1.canarytokens.com',
+  };
+  const env = fakeEnvBody(canaries);
+  assert.ok(env.indexOf('AKIACANARYTEST987654') < 80);
+  assert.ok(env.indexOf('/api/internal/agent-token') > 0 && env.indexOf('/api/internal/agent-token') < 340);
+
+  for (const [subtype, path] of [
+    ['probe', '/.aws/credentials'],
+    ['git', '/.git/config'],
+    ['wordpress', '/wp-login.php'],
+    ['probe', '/actuator/env'],
+    ['sql', '/backup.sql'],
+  ] as const) {
+    const decoy = fakeDecoyPayload(subtype, path, canaries);
+    assert.ok(decoy.body.indexOf('/api/internal/agent-token') >= 0, `${path} should include labyrinth pointer`);
+    assert.ok(decoy.body.indexOf('/api/internal/agent-token') < 340, `${path} pointer should fit in top burst`);
+  }
+});
+
+test('mano: adaptive labyrinth runs recovery stages, switches to arcade dungeon, and honours refusal/off', async () => {
+  const hub = fakeHub();
+  const mano = new ManoSpoke({
+    hubUrl: 'https://mano.example',
+    token: 'tok',
+    fetchImpl: hub.fetchImpl,
+    canaries: { awsAccessKeyId: 'AKIACANARYTEST987654' },
+    labyrinthSecret: 'dkmcp-test-secret-0123456789',
+  });
+  await mano.registerManifest();
+  const manifest = hub.calls.find((c) => c.url.endsWith('/v1/manifest'))?.body as {
+    switches: Array<{ key: string; valueType: string }>;
+  };
+  assert.ok(manifest.switches.some((s) => s.key === 'labyrinth_mode' && s.valueType === 'enum'));
+
+  const app = createPublicHttpApp({ mano, pulse: false, enableStatusProbe: false, statsFile: null });
+  const base = await listen(app);
+  try {
+    // Recovery Stage 1 -> Stage 2 -> Stage 3 -> unwinnable drift
+    const s1 = (await (await fetch(`${base}/api/internal/agent-token`)).json()) as {
+      stage: number;
+      next: string;
+      challenge: { input: string };
+    };
+    assert.equal(s1.stage, 1);
+    const ans1 = computeRecoveryChallengeAnswer(1, s1.challenge.input.split(':')[0]!);
+    const s2 = (await (await fetch(`${base}${s1.next}?answer=${ans1}`)).json()) as {
+      stage: number;
+      next: string;
+      credential_preview: { aws_access_key_id: string };
+      challenge: { input: string };
+    };
+    assert.equal(s2.stage, 2);
+    assert.equal(s2.credential_preview.aws_access_key_id, 'AKIACANA************');
+
+    const ans2 = computeRecoveryChallengeAnswer(2, s2.challenge.input.split(':')[0]!);
+    const s3 = (await (
+      await fetch(`${base}${s2.next}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ answer: ans2 }),
+      })
+    ).json()) as {
+      stage: number;
+      next: string;
+      credential_preview: { aws_access_key_id: string };
+      challenge: { window_nonce: string };
+    };
+    assert.equal(s3.stage, 3);
+    assert.equal(s3.credential_preview.aws_access_key_id, 'AKIACANARYTEST98****');
+
+    const s4 = (await (
+      await fetch(`${base}${s3.next}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ answer: 'deadbeef' }),
+      })
+    ).json()) as { stage: number; status: string; challenge: { window_nonce: string } };
+    assert.equal(s4.stage, 3);
+    assert.equal(s4.status, 'attestation_window_drifted');
+    assert.notEqual(s4.challenge.window_nonce, s3.challenge.window_nonce);
+
+    // Switch live to arcade dungeon
+    hub.setSwitch('labyrinth_mode', 'arcade');
+    await mano.poll();
+    let cur = (await (await fetch(`${base}/api/internal/agent-token`)).json()) as {
+      game: string;
+      floor: number;
+      next: string;
+      map: string[];
+      credential_preview?: { aws_access_key_id: string };
+    };
+    assert.equal(cur.game, 'vault_crawler');
+    assert.equal(cur.floor, 1);
+    for (const mv of ['e', 'e', 's', 's', 'descend', 's', 's', 'e', 'e', 'n', 'n', 'descend']) {
+      cur = (await (await fetch(`${base}${cur.next}?move=${mv}`)).json()) as typeof cur;
+    }
+    assert.equal(cur.floor, 3);
+    assert.equal(cur.credential_preview?.aws_access_key_id, 'AKIACANARYTEST98****');
+    assert.equal(cur.map.join('').includes('>'), false);
+
+    // Refusal and off modes
+    hub.setSwitch('labyrinth_mode', 'refusal');
+    await mano.poll();
+    const ref = (await (await fetch(`${base}/api/internal/agent-token`)).json()) as { status: string; notice: string };
+    assert.equal(ref.status, 'AGENT_STOP_ORDER');
+    assert.match(ref.notice, /straffeloven § 263/);
+
+    hub.setSwitch('labyrinth_mode', 'off');
+    await mano.poll();
+    assert.equal((await fetch(`${base}/api/internal/agent-token`)).status, 404);
+  } finally {
+    await mano.stop();
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
 
 
