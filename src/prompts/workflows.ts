@@ -213,7 +213,7 @@ export function familyDinnerShopPromptText(days = 4, preferences = 'family-frien
     'Follow this cross-service chain (combine local personal calendar with public supermarket offers):',
     '1. **Check busy evenings**: Call `dk_status` first. If Aula is logged in, call `aula_today` / `aula_calendar`; if Holdsport is configured, call `holdsport_overview`. Flag evenings with late sports training or school events so those get 20-minute meals.',
     '2. **Check weekly offers**: Call `tilbud_search` and `rema_search` for seasonal staples, proteins, and vegetables on offer this week.',
-    '3. **Nemlig.com lookup (if configured)**: If Nemlig is configured, call `nemlig_search` (respecting organic preference if asked) to price the shopping list and identify exact product IDs.',
+    '3. **Nemlig.com lookup (if configured)**: If configured, preview `nemlig_login` and ask before confirming any login (baskets may merge). Once connected, call `nemlig_search` (respecting organic preference if asked) to price the shopping list and identify exact product IDs.',
     '4. **Present the plan first**: Show the day-by-day dinner plan, consolidated grocery list, best local offers vs. Nemlig total, and **ask for explicit approval** before adding anything to the Nemlig basket (`nemlig_add`).',
     'Respond in the language the user writes in.',
   ].join('\n');

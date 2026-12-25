@@ -12,16 +12,21 @@ export interface PriceStats {
   max: number;
 }
 
+export function isComparablePrice(l: Listing): l is Listing & { priceAmount: number } {
+  return (!l.tradeType || /^(til salg|for_sale|for sale|1)$/i.test(l.tradeType.trim())) &&
+    Number.isFinite(l.priceAmount) && !isPlaceholderPrice(l.priceAmount);
+}
+
 export function priceStats(listings: Listing[]): PriceStats | undefined {
   const prices = listings
+    .filter(isComparablePrice)
     .map((l) => l.priceAmount)
-    .filter((p): p is number => !isPlaceholderPrice(p))
     .sort((a, b) => a - b);
-  if (prices.length === 0) return undefined;
+  if (prices.length < 3) return undefined;
   // Drop extreme outliers (more than 5x the median either way): joke prices and mislabelled bundles.
   const med0 = quantile(prices, 0.5);
-  const kept = prices.filter((p) => p <= med0 * 5 && p >= med0 / 5);
-  const xs = kept.length >= 3 ? kept : prices;
+  const xs = prices.filter((p) => p <= med0 * 5 && p >= med0 / 5);
+  if (xs.length < 3) return undefined;
   return {
     count: xs.length,
     min: xs[0]!,
@@ -38,7 +43,7 @@ export function quantile(sorted: number[], q: number): number {
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
   const v = sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
-  return Math.round(v);
+  return Math.round(v * 100) / 100;
 }
 
 export function renderStats(s: PriceStats): string {
@@ -72,6 +77,18 @@ export interface ComparableFilter {
   dropAccessories?: boolean;
 }
 
+// Keep unit suffixes (44mm), but do not match a size or model inside a longer number.
+function containsTerm(title: string, term: string): boolean {
+  let at = title.indexOf(term);
+  while (at !== -1) {
+    const longerLeft = /^\d/.test(term) && /\d/.test(title[at - 1] ?? '');
+    const longerRight = /\d$/.test(term) && /\d/.test(title[at + term.length] ?? '');
+    if (!longerLeft && !longerRight) return true;
+    at = title.indexOf(term, at + 1);
+  }
+  return false;
+}
+
 /** Keep listings that are the same kind of item: every mustContain term in the title, no excluded word. */
 export function filterComparable<T extends { title: string }>(listings: T[], f: ComparableFilter): { kept: T[]; dropped: number } {
   const must = (f.mustContain ?? []).map(norm).filter(Boolean);
@@ -84,7 +101,7 @@ export function filterComparable<T extends { title: string }>(listings: T[], f: 
   const kept = listings.filter((l) => {
     const t = norm(l.title);
     const w = words(l.title);
-    if (must.some((m) => (m.includes(' ') ? !t.includes(m) : !w.includes(m) && !t.includes(m)))) return false;
+    if (must.some((m) => !containsTerm(t, m))) return false;
     for (const x of excl) if (x.includes(' ') ? t.includes(x) : w.includes(x)) return false;
     return true;
   });

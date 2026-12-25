@@ -1422,11 +1422,12 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           sub: 'Search products (with organic filter) and fill your basket. Never places an order.',
           steps: [
             ['Add local credentials', 'Set NEMLIG_USERNAME and NEMLIG_PASSWORD in your MCP client env.'],
+            ['Confirm login', 'Preview nemlig_login and approve only if a basket merge is OK.'],
             ['Plan & fill basket', 'Ask your assistant to add dinner ingredients (preferring Øko).'],
             ['You check out', 'Review and pay yourself on nemlig.com or in the app.'],
           ],
           code: 'NEMLIG_USERNAME=you@example.dk NEMLIG_PASSWORD=... node dist/index.js status',
-          tools: ['nemlig_search', 'nemlig_basket', 'nemlig_add', 'nemlig_set_quantity', 'nemlig_clear'],
+          tools: ['nemlig_login', 'nemlig_search', 'nemlig_basket', 'nemlig_add', 'nemlig_set_quantity', 'nemlig_clear'],
         },
         tradera: {
           badge: 'Local · Free REST API v4 Key',
@@ -3018,11 +3019,12 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
           sub: 'Søg varer (med økologifilter) og fyld kurven. Gennemfører aldrig en ordre.',
           steps: [
             ['Tilføj lokale loginoplysninger', 'Sæt NEMLIG_USERNAME og NEMLIG_PASSWORD i din MCP-klients env.'],
+            ['Godkend login', 'Tjek nemlig_login og godkend kun, hvis kurvene må flettes.'],
             ['Planlæg & fyld kurv', 'Bed din assistent tilføje aftensmadens varer (gerne Øko).'],
             ['Du godkender betaling', 'Gennemgå og betal selv på nemlig.com eller i appen.'],
           ],
           code: 'NEMLIG_USERNAME=dig@eksempel.dk NEMLIG_PASSWORD=... node dist/index.js status',
-          tools: ['nemlig_search', 'nemlig_basket', 'nemlig_add', 'nemlig_set_quantity', 'nemlig_clear'],
+          tools: ['nemlig_login', 'nemlig_search', 'nemlig_basket', 'nemlig_add', 'nemlig_set_quantity', 'nemlig_clear'],
         },
         tradera: {
           badge: 'Lokalt · Gratis REST API v4-nøgle',

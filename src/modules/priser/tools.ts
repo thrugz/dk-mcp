@@ -183,7 +183,6 @@ export function registerPriserTools(
           [
             res.brand ? `Mærke: ${res.brand}` : undefined,
             res.category ? `Kategori: ${res.category}` : undefined,
-            res.lowestPriceDkk !== undefined ? `Laveste pris: ${formatDkk(res.lowestPriceDkk)}` : undefined,
           ]
             .filter(Boolean)
             .join(' · '),
@@ -201,7 +200,7 @@ export function registerPriserTools(
               ? ` (inkl. fragt ${formatDkk(o.priceInclShippingDkk)})`
               : o.priceInclShippingDkk !== undefined
                 ? ' (fri fragt / inkl. fragt)'
-                : '';
+                : ' (fragt ukendt)';
           const stock = o.stockStatus ? ` · ${o.stockStatus}` : '';
           const titleNote = o.offerTitle && o.offerTitle.toLowerCase() !== res.title.toLowerCase() ? ` — ${o.offerTitle}` : '';
           const link = o.url ? `\n  ${o.url}` : '';

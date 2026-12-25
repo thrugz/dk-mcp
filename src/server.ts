@@ -82,6 +82,7 @@ import { KalenderClient, registerKalenderTools } from './modules/kalender/tools.
 import { LoveClient } from './modules/love/client.js';
 import { registerLoveTools } from './modules/love/tools.js';
 import { registerLuftTools } from './modules/luft/tools.js';
+import { NemligClient } from './modules/nemlig/client.js';
 import { registerNemligTools } from './modules/nemlig/tools.js';
 import { registerOaseTools } from './modules/oase/tools.js';
 import { PriserClient } from './modules/priser/client.js';
@@ -302,7 +303,11 @@ function buildFullLocalServer(opts: CreateServerOptions & { enableDynamicModules
           break;
         }
         case 'nemlig':
-          registerNemligTools(server, { writeEnabled: isWriteEnabled('nemlig', env) });
+          registerNemligTools(server, {
+            writeEnabled: isWriteEnabled('nemlig', env),
+            allowLocalLogin: opts.allowLocalLogin ?? true,
+            clientFactory: () => NemligClient.fromEnv(env),
+          });
           break;
         case 'oase':
           registerOaseTools(server, { writeEnabled: isWriteEnabled('oase', env), env });
