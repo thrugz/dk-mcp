@@ -929,7 +929,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       euMadeLabel: 'Made in Europe',
       euMadeTitle: 'Proudly European',
       euMadeBody: 'Built in Copenhagen. Hosted in Europe. Open-source (MIT).',
-      footerLeftHtml: `© 2026 <a href="${SKARNLABS_UTM_BASE}&amp;utm_content=footer">Skarnlabs</a> · MIT · v${version}`,
+      footerLeftHtml: `© 2026 <a href="${SKARNLABS_UTM_BASE}&amp;utm_content=footer">Skarnlabs</a> · MIT · v${escapeHtml(version)}`,
       footerRight:
         'Independent open-source project. Not affiliated with or endorsed by DBA, GulogGratis, Boligsiden, Lejebolig, Totalkredit/Nykredit, TjekBil, eTilbudsavis, Havneguide, Bruun Rasmussen, Medicin.dk, Aula, Holdsport, Nemlig, REMA 1000, or any listed public or commercial Danish service. Public data includes Fødevarestyrelsen (FindSmiley), GeoFA/GeoDanmark, GBIF/Arter.dk, Domsdatabasen, Statstidende, Energinet, Forsyningstilsynet, DBC/Bibliotek.dk, EU TED, OpenStreetMap contributors, and weather/marine/air data via Open-Meteo.com (CC BY 4.0) & DMI.',
       modalCopy: 'Copy',
@@ -2525,7 +2525,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       euMadeLabel: 'Bygget i Europa',
       euMadeTitle: 'Europæisk fra bunden',
       euMadeBody: 'Bygget i København. Hostet i Europa. Open-source (MIT).',
-      footerLeftHtml: `© 2026 <a href="${SKARNLABS_UTM_BASE}&amp;utm_content=footer">Skarnlabs</a> · MIT · v${version}`,
+      footerLeftHtml: `© 2026 <a href="${SKARNLABS_UTM_BASE}&amp;utm_content=footer">Skarnlabs</a> · MIT · v${escapeHtml(version)}`,
       footerRight:
         'Uafhængigt open-source-projekt. Ikke tilknyttet eller godkendt af DBA, GulogGratis, Boligsiden, Lejebolig, Totalkredit/Nykredit, TjekBil, eTilbudsavis, Havneguide, Bruun Rasmussen, Medicin.dk, Aula, Holdsport, Nemlig, REMA 1000 eller andre listede offentlige eller kommercielle danske tjenester. Offentlige data omfatter bl.a. Fødevarestyrelsen (FindSmiley), GeoFA/GeoDanmark, GBIF/Arter.dk, Domsdatabasen, Statstidende, Energinet, Forsyningstilsynet, DBC/Bibliotek.dk, EU TED, OpenStreetMap-bidragydere samt vejr-, hav- og luftdata via Open-Meteo.com (CC BY 4.0) & DMI.',
       modalCopy: 'Kopiér',
@@ -8397,6 +8397,19 @@ ${pubTilesHtml}
     }
 
     let whyMcpPlugged = true;
+    /* Unified Live Stage + Fading Carousel + Signal Decode ("Kodespor") state — declared before applyLang to avoid TDZ */
+    const INITIAL_DECODE_IDX = 2;
+    let decodeIdx = INITIAL_DECODE_IDX;
+    let decodeTimer = null;
+    let decodeIv = null;
+    let decodePaused = false;
+    const decodeReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let streamRunId = 0;
+    let stageReqId = 0;
+    let streamDoneTimer = null;
+    let lastStage = null;
+    let stageBusy = false;
+    let pendingReadMs = 6000;
 
     function syncWhyMcpStage() {
       const stage = document.getElementById('whyMcpStage');
@@ -8455,7 +8468,6 @@ ${pubTilesHtml}
       else if (typeof renderClientSetup === 'function') renderClientSetup();
       if (typeof renderHorizonSubs === 'function') renderHorizonSubs();
       if (typeof renderFeaturedWorkflow === 'function') renderFeaturedWorkflow();
-      if (typeof renderWorkflowGrid === 'function') renderWorkflowGrid();
       const prevBtn = document.getElementById('hzPrevBtn');
       const nextBtn = document.getElementById('hzNextBtn');
       if (prevBtn && dict.hzPrevAria) prevBtn.setAttribute('aria-label', dict.hzPrevAria);
@@ -8484,8 +8496,9 @@ ${pubTilesHtml}
     (function initClientLang() {
       try {
         const params = new URLSearchParams(location.search);
-        const q = (params.get('lang') || '').toLowerCase();
-        if (q === 'da' || q === 'en') { applyLang(q); return; }
+        const q = (params.get('lang') || '').trim().toLowerCase();
+        if (q === 'da' || q.startsWith('da-')) { applyLang('da'); return; }
+        if (q === 'en' || q.startsWith('en-')) { applyLang('en'); return; }
         const saved = localStorage.getItem('dk_mcp_lang');
         if (saved === 'da' || saved === 'en') { applyLang(saved); return; }
         const langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
@@ -8831,6 +8844,7 @@ ${pubTilesHtml}
     }
 
     function copyText(text, msg, originEl) {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') return;
       navigator.clipboard.writeText(text).then(() => {
         if (originEl) burstSparks(originEl);
         const t = document.getElementById('toast');
@@ -8838,7 +8852,7 @@ ${pubTilesHtml}
         t.classList.add('show');
         clearTimeout(window._tt);
         window._tt = setTimeout(() => t.classList.remove('show'), 2000);
-      });
+      }).catch(() => {});
     }
 
     function renderHorizonSubs() {
@@ -9155,13 +9169,6 @@ ${pubTilesHtml}
       targets.forEach((el) => io.observe(el));
     })();
     /* Unified Live Stage + Fading Carousel + Signal Decode ("Kodespor") */
-    const INITIAL_DECODE_IDX = 2;
-    let decodeIdx = INITIAL_DECODE_IDX;
-    let decodeTimer = null;
-    let decodeIv = null;
-    let decodePaused = false;
-    const decodeReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
     function centerHorizonTile(idx, smooth) {
       const track = document.getElementById('horizonTrack');
       if (!track) return;
@@ -9197,13 +9204,6 @@ ${pubTilesHtml}
         }
       }, 24);
     }
-
-    let streamRunId = 0;
-    let stageReqId = 0;
-    let streamDoneTimer = null;
-    let lastStage = null;
-    let stageBusy = false;
-    let pendingReadMs = 6000;
 
     function computeReadMs(text) {
       const chars = String(text || '').trim().length;

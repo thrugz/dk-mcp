@@ -78,6 +78,9 @@ export function utm32nToWgs84(easting: number, northing: number): { lat: number;
   };
 }
 
+/** Strict RFC 4122-shape UUID regex for DAR address / husnummer IDs. */
+export const DAR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class AdresserClient {
   private readonly token: string;
 
@@ -94,8 +97,15 @@ export class AdresserClient {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Adressevælger answered HTTP ${res.status}`);
-    const data = (await res.json()) as { status?: string; beskrivelse?: string } & T;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Adressevælger answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('Adressevælger returned an unexpected JSON payload.');
+    }
+    const data = raw as { status?: string; beskrivelse?: string } & T;
     if (data.status && data.status !== 'ok') {
       throw new Error(`Adressevælger error: ${data.beskrivelse || data.status}`);
     }
@@ -103,29 +113,45 @@ export class AdresserClient {
   }
 
   async search(text: string, max = 10): Promise<AddressHit[]> {
-    const data = await this.get<{ fund?: AddressHit[] }>('/adresser/soeg', {
+    const data = await this.get<{ fund?: unknown }>('/adresser/soeg', {
       tekst: text.trim(),
       maksimum: String(Math.min(Math.max(max, 1), 50)),
     });
-    return data.fund ?? [];
+    return Array.isArray(data.fund)
+      ? data.fund.filter((h): h is AddressHit => Boolean(h) && typeof h === 'object' && !Array.isArray(h))
+      : [];
   }
 
   async houseNumber(husnummerId: string): Promise<HouseNumberDetails> {
-    if (!/^[0-9a-f-]{36}$/i.test(husnummerId.trim())) {
+    const cleanId = husnummerId.trim();
+    if (!DAR_UUID_RE.test(cleanId)) {
       throw new Error(`"${husnummerId}" is not a valid DAR husnummer UUID.`);
     }
-    const data = await this.get<{ husnummer?: Record<string, unknown> }>(`/husnumre/${husnummerId.trim()}`);
-    const hn = data.husnummer;
+    const data = await this.get<{ husnummer?: unknown }>(`/husnumre/${encodeURIComponent(cleanId)}`);
+    const hn =
+      data.husnummer && typeof data.husnummer === 'object' && !Array.isArray(data.husnummer)
+        ? (data.husnummer as Record<string, unknown>)
+        : undefined;
     if (!hn) throw new Error(`House number ${husnummerId} not found.`);
-    const ap = hn.adgangspunkt as { koordinater?: { x?: number; y?: number } } | undefined;
+    const ap =
+      hn.adgangspunkt && typeof hn.adgangspunkt === 'object' && !Array.isArray(hn.adgangspunkt)
+        ? (hn.adgangspunkt as { koordinater?: { x?: number; y?: number } })
+        : undefined;
     const x = ap?.koordinater?.x;
     const y = ap?.koordinater?.y;
-    const utm32 = typeof x === 'number' && typeof y === 'number' ? { x, y } : undefined;
+    const utm32 =
+      typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y) ? { x, y } : undefined;
     const wgs84 = utm32 ? utm32nToWgs84(utm32.x, utm32.y) : undefined;
-    const post = hn.postnummer as { postnr?: string; navn?: string } | undefined;
-    const kom = hn.navngivenvejkommunedel as { kommune?: string; vejkode?: string } | undefined;
+    const post =
+      hn.postnummer && typeof hn.postnummer === 'object' && !Array.isArray(hn.postnummer)
+        ? (hn.postnummer as { postnr?: string; navn?: string })
+        : undefined;
+    const kom =
+      hn.navngivenvejkommunedel && typeof hn.navngivenvejkommunedel === 'object' && !Array.isArray(hn.navngivenvejkommunedel)
+        ? (hn.navngivenvejkommunedel as { kommune?: string; vejkode?: string })
+        : undefined;
     return {
-      id: String(hn.id_lokalid ?? husnummerId),
+      id: String(hn.id_lokalid ?? cleanId),
       label: String(hn.adgangsadressebetegnelse ?? ''),
       roadName: hn.vejnavn ? String(hn.vejnavn) : undefined,
       houseNo: hn.husnummertekst ? String(hn.husnummertekst) : undefined,

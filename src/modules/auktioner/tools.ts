@@ -13,7 +13,12 @@ export function registerAuktionerTools(server: McpServer, client: AuktionerClien
       description:
         'Search Bruun Rasmussen auction lots across Danish modern design, furniture, art, silver, watches, wine & collectibles (e.g. "Wegner", "Poul Henningsen", "Børge Mogensen", "Royal Copenhagen", "Omega"). Great alongside DBA & GulogGratis for Danish design benchmarks.',
       inputSchema: {
-        query: z.string().min(2).describe('Designer, artist, brand, or item — e.g. "Wegner", "PH lampe", "Arne Jacobsen", "Georg Jensen"'),
+        query: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Designer, artist, brand, or item — e.g. "Wegner", "PH lampe", "Arne Jacobsen", "Georg Jensen"'),
         limit: z.number().int().min(1).max(24).default(10),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

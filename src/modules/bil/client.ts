@@ -83,9 +83,19 @@ export class BilClient {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (res.status === 404) throw new Error(`No Danish vehicle found for plate "${clean}".`);
-    if (!res.ok) throw new Error(`Motorregister lookup answered HTTP ${res.status}`);
-    const data = (await res.json()) as BilLookupResponse;
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`No Danish vehicle found for plate "${clean}".`);
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Motorregister lookup answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`No vehicle record returned for plate "${clean}".`);
+    }
+    const data = raw as BilLookupResponse;
     if (data.lookupLimitReached) {
       throw new Error('Daily public lookup limit reached on TjekBil upstream. Try again later.');
     }

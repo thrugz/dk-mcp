@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { fail, ok } from '../../core/result.js';
-import { DommeClient } from './client.js';
+import { DOMME_CASE_ID_RE, DommeClient } from './client.js';
 
 export function registerDommeTools(server: McpServer, client: DommeClient = new DommeClient()): void {
   server.registerTool(
@@ -13,7 +13,12 @@ export function registerDommeTools(server: McpServer, client: DommeClient = new 
       description:
         'Search official published judgments from Danish courts (Højesteret, Østre/Vestre Landsret, Sø- og Handelsretten & byretterne) via Domstolsstyrelsen’s Domsdatabasen. Ideal alongside Retsinformation (love_search/love_read) to see real Danish case precedent.',
       inputSchema: {
-        query: z.string().min(2).describe('Danish legal topic, statute, or keywords — e.g. "lejeloven depositum", "skimmelsvamp", "funktionærloven opsigelse"'),
+        query: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Danish legal topic, statute, or keywords — e.g. "lejeloven depositum", "skimmelsvamp", "funktionærloven opsigelse"'),
         limit: z.number().int().min(1).max(20).default(8),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -53,7 +58,13 @@ export function registerDommeTools(server: McpServer, client: DommeClient = new 
       description:
         'Fetch full metadata, appeal status (Endelig / Appelleret), court, subjects, headline summary, and document list for a specific Domsdatabasen case ID.',
       inputSchema: {
-        caseId: z.string().min(1).describe('Case ID returned by domme_search, e.g. "2553"'),
+        caseId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(64)
+          .regex(DOMME_CASE_ID_RE, 'Expected a valid Domsdatabasen case ID (letters, digits, hyphens, or underscores)')
+          .describe('Case ID returned by domme_search, e.g. "2553"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

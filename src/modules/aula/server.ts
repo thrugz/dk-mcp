@@ -13,7 +13,7 @@ const INSTRUCTIONS = [
   'For "what is happening today/tomorrow" call aula_today first; use the specific tools for detail.',
   'Answer in the user\'s language. Danish terms: ugeplan = weekly plan, lektier = homework, ugebrev = weekly letter, huskeliste = reminders, komme/gå = check-in/pick-up, opslag = posts, beskeder = messages.',
   UNTRUSTED_NOTE,
-  'If a tool says the user must log in, tell them to run `aula-mcp login` in a terminal; you cannot do the MitID approval.',
+  'If a tool says the user must log in, tell them to run `dk-mcp login aula` in a terminal; you cannot do the MitID approval.',
 ].join('\n');
 
 /**

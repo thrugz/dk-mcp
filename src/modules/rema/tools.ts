@@ -41,13 +41,18 @@ export class RemaClient {
         signal: AbortSignal.timeout(12_000),
       });
       if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
         if (page === 1) throw new Error(`REMA 1000 answered HTTP ${res.status}`);
         break;
       }
-      const body = (await res.json()) as { data?: RemaProduct[] };
-      if (!Array.isArray(body.data) || !body.data.length) break;
-      all.push(...body.data);
-      if (body.data.length < 100) break;
+      const raw: unknown = await res.json();
+      const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { data?: unknown }).data : undefined;
+      if (!Array.isArray(data) || !data.length) break;
+      const valid = data.filter(
+        (item): item is RemaProduct => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+      );
+      all.push(...valid);
+      if (data.length < 100) break;
     }
     if (all.length > 0) {
       this.cache = { at: Date.now(), products: all };
@@ -61,19 +66,28 @@ export class RemaClient {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`REMA 1000 answered HTTP ${res.status}`);
-    const body = (await res.json()) as { data?: RemaProduct };
-    if (!body.data) throw new Error(`REMA 1000 product ${id} not found.`);
-    return body.data;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`REMA 1000 answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { data?: unknown }).data : undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`REMA 1000 product ${id} not found.`);
+    }
+    return data as RemaProduct;
   }
 }
 
 function renderRema(p: RemaProduct): string {
-  const campaign = p.prices?.find((pr) => pr.is_campaign || pr.is_advertised);
-  const active = campaign ?? p.prices?.[0];
-  const priceStr = active ? formatDkk(active.price) : '? kr.';
+  const prices = Array.isArray(p.prices) ? p.prices : [];
+  const campaign = prices.find((pr) => pr && (pr.is_campaign || pr.is_advertised));
+  const active = campaign ?? prices[0];
+  const priceStr = active && typeof active.price === 'number' && Number.isFinite(active.price) ? formatDkk(active.price) : '? kr.';
   const tag = active?.is_campaign || active?.is_advertised ? ' [TILBUD]' : '';
-  const labels = (p.labels ?? []).map((l) => l.name).filter(Boolean);
+  const labels = (Array.isArray(p.labels) ? p.labels : [])
+    .map((l) => (l && typeof l === 'object' ? l.name : undefined))
+    .filter((name): name is string => typeof name === 'string' && Boolean(name));
   return `- [${p.id}] ${p.name}${p.underline ? ` (${p.underline})` : ''} | ${priceStr}${tag}${labels.length ? ` · ${labels.join(', ')}` : ''}`;
 }
 
@@ -84,7 +98,7 @@ export function registerRemaTools(server: McpServer, client: RemaClient = new Re
       title: 'Search REMA 1000 Danish grocery prices & deals',
       description: 'Search REMA 1000 Denmark products, prices in DKK, organic/dietary labels, and current campaign offers (tilbud).',
       inputSchema: {
-        query: z.string().optional().describe('Danish product keyword, e.g. "mælk", "kaffe", "kylling"'),
+        query: z.string().trim().max(200).optional().describe('Danish product keyword, e.g. "mælk", "kaffe", "kylling"'),
         dealsOnly: z.boolean().optional().describe('Only show active campaign / advertised deals (tilbud)'),
         limit: z.number().int().min(1).max(30).default(12),
       },
@@ -94,11 +108,11 @@ export function registerRemaTools(server: McpServer, client: RemaClient = new Re
       try {
         let items = await client.catalog();
         if (dealsOnly) {
-          items = items.filter((p) => p.prices?.some((pr) => pr.is_campaign || pr.is_advertised));
+          items = items.filter((p) => Array.isArray(p.prices) && p.prices.some((pr) => pr && (pr.is_campaign || pr.is_advertised)));
         }
         if (query?.trim()) {
           const q = query.trim().toLowerCase();
-          items = items.filter((p) => `${p.name} ${p.underline ?? ''}`.toLowerCase().includes(q));
+          items = items.filter((p) => `${p.name ?? ''} ${p.underline ?? ''}`.toLowerCase().includes(q));
         }
         const shown = items.slice(0, limit);
         if (!shown.length) return ok(`No REMA 1000 products matched${query ? ` "${query}"` : ''}${dealsOnly ? ' (deals only)' : ''}.`);

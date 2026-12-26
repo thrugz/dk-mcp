@@ -13,9 +13,9 @@ export function registerFindSmileyTools(server: McpServer, client: FindSmileyCli
       description:
         'Search Fødevarestyrelsen’s official Smiley registry for Danish restaurants, cafés, bakeries, supermarkets, and food businesses by name, city/postcode, CVR number, or Smiley rating (1 = glad/no remarks, 2 = mellem/indskærpelse, 3 = sur/påbud or fine, 4 = meget sur).',
       inputSchema: {
-        query: z.string().optional().describe('Restaurant, café, bakery, or company name — e.g. "Lagkagehuset", "Gasoline Grill", "Noma"'),
-        cityOrPostcode: z.string().optional().describe('Optional Danish city or 4-digit postcode, e.g. "Aarhus", "2100", "Odense"'),
-        cvr: z.string().optional().describe('Optional 8-digit Danish CVR number'),
+        query: z.string().trim().max(200).optional().describe('Restaurant, café, bakery, or company name — e.g. "Lagkagehuset", "Gasoline Grill", "Noma"'),
+        cityOrPostcode: z.string().trim().max(200).optional().describe('Optional Danish city or 4-digit postcode, e.g. "Aarhus", "2100", "Odense"'),
+        cvr: z.string().trim().max(200).optional().describe('Optional 8-digit Danish CVR number'),
         smiley: z
           .number()
           .int()
@@ -29,9 +29,6 @@ export function registerFindSmileyTools(server: McpServer, client: FindSmileyCli
     },
     async (args) => {
       try {
-        if (!args.query && !args.cityOrPostcode && !args.cvr && args.smiley === undefined) {
-          return ok('Provide at least one filter: `query` (name), `cityOrPostcode`, `cvr`, or `smiley` (1–4).');
-        }
         const res = await client.search(args);
         if (!res.items.length) {
           return ok('No establishments matched those filters in Fødevarestyrelsen’s Smileydata.');
@@ -54,7 +51,7 @@ export function registerFindSmileyTools(server: McpServer, client: FindSmileyCli
       description:
         'Look up full Fødevarestyrelsen inspection history (up to the last 4 inspections) and official FindSmiley report link by FindSmiley establishment ID or 8-digit CVR number.',
       inputSchema: {
-        idOrCvr: z.string().min(4).describe('FindSmiley establishment ID (e.g. "786308") or 8-digit Danish CVR number'),
+        idOrCvr: z.string().trim().min(4).max(200).describe('FindSmiley establishment ID (e.g. "786308") or 8-digit Danish CVR number'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

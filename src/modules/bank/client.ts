@@ -97,10 +97,10 @@ export class EnableBankingClient {
     const envKeyPath = (env.ENABLEBANKING_PRIVATE_KEY_PATH || env.ENABLE_BANKING_PRIVATE_KEY_PATH)?.trim();
     const envKeyPem = (env.ENABLEBANKING_PRIVATE_KEY || env.ENABLE_BANKING_PRIVATE_KEY)?.trim();
     if (envAppId && (envKeyPem || envKeyPath)) {
-      const pem = envKeyPem || (await readFile(envKeyPath!, 'utf8'));
+      const pem = envKeyPem ? envKeyPem.replace(/\\n/g, '\n') : await readFile(envKeyPath!, 'utf8');
       return new EnableBankingClient(envAppId, pem);
     }
-    const vault = await loadBankVault();
+    const vault = await loadBankVault(env);
     if (vault.appId && vault.privateKeyPem) {
       return new EnableBankingClient(vault.appId, vault.privateKeyPem);
     }
@@ -202,13 +202,15 @@ export class EnableBankingClient {
     return data.balances ?? [];
   }
 
-  async transactions(
+  async transactionsWithMeta(
     accountUid: string,
     opts: { dateFrom?: string; dateTo?: string; maxPages?: number } = {},
-  ): Promise<Transaction[]> {
+  ): Promise<{ transactions: Transaction[]; truncated: boolean; pagesFetched: number }> {
     const all: Transaction[] = [];
     let continuationKey: string | undefined;
     const maxPages = opts.maxPages ?? 5;
+    let pagesFetched = 0;
+    let truncated = false;
 
     for (let page = 0; page < maxPages; page++) {
       const qs = new URLSearchParams();
@@ -220,10 +222,22 @@ export class EnableBankingClient {
         'GET',
         `/accounts/${encodeURIComponent(accountUid)}/transactions${q ? `?${q}` : ''}`,
       );
+      pagesFetched++;
       all.push(...(data.transactions ?? []));
       if (!data.continuation_key) break;
       continuationKey = data.continuation_key;
+      if (page === maxPages - 1) {
+        truncated = true;
+      }
     }
-    return all;
+    return { transactions: all, truncated, pagesFetched };
+  }
+
+  async transactions(
+    accountUid: string,
+    opts: { dateFrom?: string; dateTo?: string; maxPages?: number } = {},
+  ): Promise<Transaction[]> {
+    const { transactions } = await this.transactionsWithMeta(accountUid, opts);
+    return transactions;
   }
 }

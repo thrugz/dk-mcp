@@ -13,7 +13,7 @@ export function registerBilTools(server: McpServer, client: BilClient = new BilC
       description:
         'Look up any Danish vehicle by license plate (nummerplade, e.g. "AB12345") in Motorregisteret (DMR): make/model/year, fuel & km/L, trailer weight (med/uden bremser), full periodic inspection (syn) & odometer history, active insurance, and debt/lien check (restgæld).',
       inputSchema: {
-        plate: z.string().min(2).max(12).describe('Danish registration plate, e.g. "AB12345" or "AB 12 345"'),
+        plate: z.string().trim().min(2).max(12).describe('Danish registration plate, e.g. "AB12345" or "AB 12 345"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -77,12 +77,13 @@ export function registerBilTools(server: McpServer, client: BilClient = new BilC
           );
         }
 
-        const reports = data.inspectionData?.rapporter ?? [];
+        const reports = Array.isArray(data.inspectionData?.rapporter) ? data.inspectionData.rapporter : [];
         if (reports.length) {
           lines.push('', `Synsrapporter (${reports.length} seneste vist op til 8):`);
           for (const r of reports.slice(0, 8)) {
+            if (!r || typeof r !== 'object') continue;
             const km = typeof r.kmstand === 'number' ? `${r.kmstand.toLocaleString('da-DK')} km` : '? km';
-            const faults = r.fejl?.length ? ` · ${r.fejl.length} fejl` : '';
+            const faults = Array.isArray(r.fejl) && r.fejl.length ? ` · ${r.fejl.length} fejl` : '';
             lines.push(`- ${r.synsdato ?? '?'}: ${r.synsresultat ?? '?'} (${r.synstype ?? 'Syn'}) | ${km}${faults}${r.firma ? ` — ${r.firma}` : ''}`);
           }
         }

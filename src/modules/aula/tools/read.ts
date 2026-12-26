@@ -23,6 +23,7 @@ import { clip, withinBudget } from '../aula/text.js';
 import { addDays, cphDate, isoWeek, isoWeekMonday, labelDate, localDateTime, resolveRange } from '../aula/time.js';
 import { enabledVendors, fetchAll, UNSUPPORTED_WIDGETS, type WeekItem } from '../aula/vendors/index.js';
 import { InputError } from '../errors.js';
+import { redact } from '../log.js';
 import { addTool, type App, childField, rangeFields } from './app.js';
 
 const BUDGET = 24_000;
@@ -102,7 +103,7 @@ export function registerReadTools(server: McpServer, app: App): void {
         const res = await timeout(weekplan(app, children, label, isoWeek(day)), 25_000, 'weekly plan sources were too slow');
         const items = res.items.filter((i) => i.date?.slice(0, 10) === day || i.due === day);
         const body = items.length ? formatItems(items, children.length > 1).join('\n') : '  nothing for this day';
-        return `Weekly plan / homework:\n${body}${res.warnings.length ? `\n  (${res.warnings.join('; ')})` : ''}`;
+        return `Weekly plan / homework:\n${body}${res.warnings.length ? `\n  (${res.warnings.map(redact).join('; ')})` : ''}`;
       })();
       const inbox = isToday
         ? (async () => {
@@ -117,7 +118,7 @@ export function registerReadTools(server: McpServer, app: App): void {
       for (const part of await Promise.allSettled([presence, calendar, plans, inbox])) {
         if (part.status === 'fulfilled') {
           if (part.value) sections.push(part.value);
-        } else sections.push(`(part failed: ${(part.reason as Error).message})`);
+        } else sections.push(`(part failed: ${redact((part.reason as Error).message)})`);
       }
       return clip(sections.join('\n\n'), BUDGET);
     },
@@ -202,7 +203,7 @@ export function registerReadTools(server: McpServer, app: App): void {
           const inv = toInvitation(await getInvitationEvent(app.client, id), family, label);
           if (inv && (includeAnswered || inv.response === null)) found.push(inv);
         } catch (e) {
-          warnings.push(`#${id}: ${(e as Error).message}`);
+          warnings.push(redact(`#${id}: ${(e as Error).message}`));
         }
       }
       found.sort((a, b) => a.start.localeCompare(b.start));
@@ -320,7 +321,7 @@ export function registerReadTools(server: McpServer, app: App): void {
       if (res.sources.length === 0) return 'No weekly-plan source (EasyIQ, Meebook, Min Uddannelse, Huskelisten) is enabled for this account.';
       const head = `${w} (${isoWeekMonday(w)}..${addDays(isoWeekMonday(w), 6)}), sources: ${res.sources.join(', ')}`;
       const body = res.items.length ? withinBudget(formatItems(res.items, children.length > 1), BUDGET, 'items') : 'Nothing published for this week.';
-      return `${head}\n${body}${res.warnings.length ? `\n\nWarnings:\n${res.warnings.map((x) => `- ${x}`).join('\n')}` : ''}`;
+      return `${head}\n${body}${res.warnings.length ? `\n\nWarnings:\n${res.warnings.map((x) => `- ${redact(x)}`).join('\n')}` : ''}`;
     },
   );
 
@@ -428,7 +429,14 @@ export function formatItems(items: WeekItem[], showChild: boolean): string[] {
   return out;
 }
 
-function timeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(what)), ms).unref())]);
+export function timeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  p.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(what)), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 

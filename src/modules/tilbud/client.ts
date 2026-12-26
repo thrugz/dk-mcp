@@ -88,7 +88,7 @@ export interface TilbudCatalog {
 
 export function resolveDkCity(city?: string): { lat: number; lng: number; label: string } {
   const key = (city ?? 'København').trim().toLowerCase();
-  return DK_CITIES[key] ?? DK_CITIES.københavn!;
+  return Object.hasOwn(DK_CITIES, key) ? DK_CITIES[key]! : DK_CITIES.københavn!;
 }
 
 export function formatShortDate(iso?: string): string {
@@ -119,6 +119,7 @@ export class TilbudClient {
   }
 
   private setCached(key: string, data: unknown): void {
+    if (this.cache.has(key)) this.cache.delete(key);
     this.cache.set(key, { at: Date.now(), data });
     if (this.cache.size > 100) {
       const oldest = this.cache.keys().next().value;
@@ -150,9 +151,15 @@ export class TilbudClient {
         headers: { 'user-agent': UA, accept: 'application/json' },
         signal: AbortSignal.timeout(12_000),
       });
-      if (!res.ok) throw new Error(`eTilbudsavis answered HTTP ${res.status}`);
-      offers = (await res.json()) as TilbudOffer[];
-      this.setCached(cacheKey, offers);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`eTilbudsavis answered HTTP ${res.status}`);
+      }
+      const parsed = (await res.json()) as unknown;
+      offers = Array.isArray(parsed) ? (parsed as TilbudOffer[]) : [];
+      if (offers.length > 0) {
+        this.setCached(cacheKey, offers);
+      }
     }
     let filtered = offers;
     if (opts.store?.trim()) {
@@ -184,9 +191,15 @@ export class TilbudClient {
         headers: { 'user-agent': UA, accept: 'application/json' },
         signal: AbortSignal.timeout(12_000),
       });
-      if (!res.ok) throw new Error(`eTilbudsavis catalogs answered HTTP ${res.status}`);
-      catalogs = (await res.json()) as TilbudCatalog[];
-      this.setCached(cacheKey, catalogs);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`eTilbudsavis catalogs answered HTTP ${res.status}`);
+      }
+      const parsed = (await res.json()) as unknown;
+      catalogs = Array.isArray(parsed) ? (parsed as TilbudCatalog[]) : [];
+      if (catalogs.length > 0) {
+        this.setCached(cacheKey, catalogs);
+      }
     }
     let filtered = catalogs;
     if (opts.store?.trim()) {

@@ -16,7 +16,7 @@ export function registerDrTools(server: McpServer, client: DrNewsClient = new Dr
         'Latest Danish news headlines and summaries from DR Nyheder (allenyheder, indland, udland, penge, politik, sporten, viden, kultur).',
       inputSchema: {
         section: sectionEnum.default('allenyheder'),
-        query: z.string().optional().describe('Optional keyword filter'),
+        query: z.string().trim().max(200).optional().describe('Optional keyword filter'),
         limit: z.number().int().min(1).max(25).default(10),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

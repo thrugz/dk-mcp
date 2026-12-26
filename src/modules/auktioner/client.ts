@@ -94,11 +94,15 @@ export class AuktionerClient {
       }
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
+        await res.body?.cancel().catch(() => undefined);
         if (!loc) throw new Error(`Bruun Rasmussen redirect missing location (HTTP ${res.status})`);
         current = assertHttpsAllowedHost(loc, BR_HOST_RE, 'Bruun Rasmussen', current).href;
         continue;
       }
-      if (!res.ok) throw new Error(`Bruun Rasmussen answered HTTP ${res.status}`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Bruun Rasmussen answered HTTP ${res.status}`);
+      }
       return await res.text();
     }
     throw new Error('Bruun Rasmussen exceeded redirect limit.');

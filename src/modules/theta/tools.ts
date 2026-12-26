@@ -39,6 +39,20 @@ function fmtWhen(iso?: string | null): string {
   }
 }
 
+export function safeThetaPermalink(permalink: string | null | undefined, fallbackPath?: string): string {
+  if (permalink && permalink.trim()) {
+    try {
+      const u = new URL(permalink.trim(), 'https://app.theta.dk');
+      if (u.protocol === 'https:' && /^(?:app\.)?theta\.dk$/i.test(u.hostname) && !u.username && !u.password) {
+        return u.href;
+      }
+    } catch {
+      // fall back to canonical Theta path
+    }
+  }
+  return fallbackPath ? `https://app.theta.dk${fallbackPath}` : '';
+}
+
 function renderGroupLine(g: ThetaGroupSummary, distanceM?: number): string {
   const members = g.memberCount !== undefined ? `${g.memberCount} members` : '';
   const privacy = g.privacyLevel === 'public_group' ? 'public' : g.privacyLevel?.replace('_group', '') || '';
@@ -55,7 +69,7 @@ function renderPostLine(p: ThetaPost): string {
   const title = p.title ? `${p.title} — ` : '';
   const body = clip(thetaHtmlToText(p.bodyHtml, p.bodyMarkdown || p.excerpt), 220);
   const replies = p.replyCount ?? p.topLevelCommentCount ?? 0;
-  const link = p.permalink ? `https://app.theta.dk${p.permalink}` : `https://app.theta.dk/opslag/${p.id}`;
+  const link = safeThetaPermalink(p.permalink, `/opslag/${p.id}`);
   return `- [${p.id}] ${p.isPinned ? '[PINNED] ' : ''}${who}${where}${when ? ` (${when})` : ''} · ${replies} replies\n  ${title}${body || '(no text)'}\n  ${link}`;
 }
 
@@ -81,7 +95,8 @@ function renderSearchItem(item: ThetaSearchItem): string {
   if (item.startsAt) extra.push(fmtWhen(item.startsAt));
   if (item.location) extra.push(item.location);
   const excerpt = item.excerpt ? `\n  ${clip(item.excerpt, 180)}` : '';
-  const url = item.permalink ? `\n  https://app.theta.dk${item.permalink}` : '';
+  const safeUrl = safeThetaPermalink(item.permalink);
+  const url = safeUrl ? `\n  ${safeUrl}` : '';
   return `- [${kind} ${item.id}] ${title}${extra.length ? ` (${extra.join(' · ')})` : ''}${excerpt}${url}`;
 }
 
@@ -261,7 +276,7 @@ export function registerThetaPublicTools(
         const lines = [
           `# ${p.title || `Post ${p.id}`}`,
           `Author: ${p.author?.name || 'Anonymous'}${p.group?.name ? ` | Group: ${p.group.name} [${p.group.id}]` : ''} | ${fmtWhen(p.publishedAt || p.createdAt)}`,
-          `URL: ${p.permalink ? `https://app.theta.dk${p.permalink}` : `https://app.theta.dk/opslag/${p.id}`}`,
+          `URL: ${safeThetaPermalink(p.permalink, `/opslag/${p.id}`)}`,
         ];
         if (p.reactions?.length) {
           lines.push(`Reactions: ${p.reactions.map((r) => `${r.emoji ?? '?'}×${r.count ?? 1}`).join(' ')}`);
@@ -584,7 +599,9 @@ export function registerThetaPersonalTools(
         if (action === 'rsvp') {
           if (!eventId || !status) return fail('eventId and status are required for action="rsvp".');
           if (!confirm) {
-            return ok(`PREVIEW: Set RSVP to "${status}" for Theta event [${eventId}]. Pass confirm=true after user approval.`);
+            return ok(
+              `PREVIEW: Set RSVP to "${status}" for Theta event [${eventId}]${joinGroup ? ' (and join the host group)' : ''}. Pass confirm=true after user approval.`,
+            );
           }
           await client.setRsvp(eventId, status, joinGroup);
           return ok(`Updated RSVP to "${status}" for Theta event [${eventId}].`);

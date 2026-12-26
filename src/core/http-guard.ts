@@ -97,27 +97,119 @@ export async function fetchWithRedirectGuard(
 ): Promise<{ res: Response; finalUrl: string }> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECT_HOPS;
-  let current = assertHttpsAllowedHost(rawUrl, opts.allowedHostPattern, opts.label, opts.base).href;
+  const signal = init.signal ?? AbortSignal.timeout(timeoutMs);
+  let currentUrl = assertHttpsAllowedHost(rawUrl, opts.allowedHostPattern, opts.label, opts.base);
+  let method = (init.method ?? 'GET').toUpperCase();
+  let body = init.body;
+  const headers = new Headers(init.headers);
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const res = await fetchImpl(current, {
+    const reqInit: RequestInit = {
       ...init,
+      method,
+      headers,
       redirect: 'manual',
-      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
-    });
+      signal,
+    };
+    if (body === undefined) {
+      delete reqInit.body;
+    } else {
+      reqInit.body = body;
+    }
+
+    const res = await fetchImpl(currentUrl.href, reqInit);
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
-      if (!location) return { res, finalUrl: current };
+      if (!location) return { res, finalUrl: currentUrl.href };
+      await res.body?.cancel().catch(() => undefined);
       if (hop === maxRedirects) {
         throw new Error(`Too many redirects from ${opts.label}.`);
       }
-      current = assertHttpsAllowedHost(location, opts.allowedHostPattern, opts.label, current).href;
+      const nextUrl = assertHttpsAllowedHost(location, opts.allowedHostPattern, opts.label, currentUrl.href);
+      if (nextUrl.origin !== currentUrl.origin) {
+        headers.delete('authorization');
+        headers.delete('cookie');
+      }
+      if (res.status === 301 || res.status === 302 || res.status === 303) {
+        if (method !== 'HEAD') {
+          method = 'GET';
+        }
+        body = undefined;
+        headers.delete('content-type');
+        headers.delete('content-length');
+      }
+      currentUrl = nextUrl;
       continue;
     }
 
-    return { res, finalUrl: current };
+    return { res, finalUrl: currentUrl.href };
   }
 
   throw new Error(`Too many redirects from ${opts.label}.`);
+}
+
+/**
+ * Stream a fetch Response body into a Buffer while strictly enforcing a maximum byte limit.
+ * Cancels the underlying stream immediately if the limit is exceeded.
+ */
+export async function readBufferBounded(
+  res: Response,
+  maxBytes: number,
+  label = 'response',
+): Promise<Buffer> {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    throw new Error(`Invalid maxBytes for ${label}.`);
+  }
+  const cl = res.headers.get('content-length');
+  if (cl !== null && cl.trim() !== '') {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`${label} response too large (declared ${declared} bytes, max ${maxBytes}).`);
+    }
+  }
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new Error(`${label} response too large (exceeded ${maxBytes} bytes).`);
+    }
+    return Buffer.from(ab);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`${label} response too large (exceeded ${maxBytes} bytes).`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/**
+ * Stream a fetch Response body into a UTF-8 string while strictly enforcing a maximum byte limit.
+ * Cancels the underlying stream immediately if the limit is exceeded.
+ */
+export async function readTextBounded(
+  res: Response,
+  maxBytes: number,
+  label = 'response',
+): Promise<string> {
+  const buf = await readBufferBounded(res, maxBytes, label);
+  return buf.toString('utf8');
 }

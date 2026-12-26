@@ -129,7 +129,7 @@ export async function threadMessages(client: AulaClient, threadId: number, page 
   } catch (e) {
     if (e instanceof ApiError && e.code === 403) {
       throw new StepUpRequiredError(`Thread ${threadId} is marked sensitive and needs a fresh MitID login to read.`, {
-        hint: 'Ask the user to run `aula-mcp login` again, then retry.',
+        hint: 'Ask the user to run `dk-mcp login aula` again, then retry.',
       });
     }
     throw e;

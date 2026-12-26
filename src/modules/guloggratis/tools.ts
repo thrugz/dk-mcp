@@ -14,7 +14,7 @@ export function registerGulogGratisTools(server: McpServer, client: GulogGratisC
       description:
         'Search second-hand listings on GulogGratis.dk (Denmark). Great to combine with dba_search / dba_price_check to compare across Danish marketplaces.',
       inputSchema: {
-        query: z.string().min(1).describe('Danish search text, e.g. "ladcykel", "sofa", "iphone 15"'),
+        query: z.string().trim().min(1).max(200).describe('Danish search text, e.g. "ladcykel", "sofa", "iphone 15"'),
         minPrice: z.number().int().nonnegative().optional().describe('Minimum price in DKK'),
         maxPrice: z.number().int().nonnegative().optional().describe('Maximum price in DKK'),
         limit: z.number().int().min(1).max(50).default(15),
@@ -46,7 +46,7 @@ export function registerGulogGratisTools(server: McpServer, client: GulogGratisC
       title: 'Get a GulogGratis.dk listing',
       description: 'Read full details (title, price, condition, location, description) of a GulogGratis.dk listing URL.',
       inputSchema: {
-        url: z.string().url().describe('Full https://www.guloggratis.dk/annonce/... URL from gg_search'),
+        url: z.string().trim().url().max(500).describe('Full https://www.guloggratis.dk/annonce/... URL from gg_search'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   ALL_SERVICES,
+  DEFAULT_SERVICES,
   PUBLIC_BUNDLES,
   PUBLIC_SERVICES,
   ServiceName,
@@ -215,7 +216,7 @@ export function registerDkTools(
               const norm = raw.trim().toLowerCase();
               if (!norm) continue;
               if (norm === 'all' || norm === '*') {
-                for (const s of ALL_SERVICES) addSvc(s);
+                for (const s of DEFAULT_SERVICES) addSvc(s);
               } else if (VALID_SERVICE_SET.has(norm)) {
                 addSvc(norm as ServiceName);
               } else {

@@ -4,11 +4,14 @@
  * Full statutory XML: https://www.retsinformation.dk{retsinfoLink}/xml
  */
 
-import { fetchWithRedirectGuard } from '../../core/http-guard.js';
+import { fetchWithRedirectGuard, readTextBounded, setBoundedCache } from '../../core/http-guard.js';
 
 const BASE = 'https://www.retsinformation.dk';
 const RETSINFO_HOST_RE = /^www\.retsinformation\.dk$/;
 const UA = 'dk-mcp/0.1 (+https://dkmcp.dk)';
+const XML_CACHE_TTL_MS = 30 * 60_000;
+const XML_CACHE_MAX_ENTRIES = 16;
+export const MAX_LOVE_XML_BYTES = 15 * 1024 * 1024;
 
 export interface LoveHit {
   id: number;
@@ -26,6 +29,12 @@ export interface ParsedParagraf {
   number: string;
   label: string;
   text: string;
+}
+
+export interface ParsedLoveXml {
+  url: string;
+  title: string;
+  paragraffer: ParsedParagraf[];
 }
 
 function safeCodePoint(cp: number, fallback: string): string {
@@ -54,6 +63,43 @@ function stripXmlTags(s: string): string {
       .filter(Boolean)
       .join('\n'),
   );
+}
+
+function extractSimpleTag(xml: string, tag: string, maxLen = 16_384): string | undefined {
+  const open = `<${tag}>`;
+  const start = xml.indexOf(open);
+  if (start < 0) return undefined;
+  const contentStart = start + open.length;
+  const end = xml.indexOf(`</${tag}>`, contentStart);
+  if (end < 0 || end - contentStart > maxLen) return undefined;
+  return xml.slice(contentStart, end);
+}
+
+/**
+ * Linear-time, bounded title extractor for Retsinformation XML.
+ * Avoids quadratic cross-tag regex backtracking on `<TitelGruppe>[\s\S]*?<Titel>`.
+ */
+export function extractLoveXmlTitle(xml: string, fallback: string): string {
+  let raw = extractSimpleTag(xml, 'DocumentTitle');
+  if (!raw) {
+    const tgOpen = '<TitelGruppe>';
+    const tgStart = xml.indexOf(tgOpen);
+    if (tgStart >= 0) {
+      const tgContentStart = tgStart + tgOpen.length;
+      const tgEnd = xml.indexOf('</TitelGruppe>', tgContentStart);
+      if (tgEnd >= 0 && tgEnd - tgContentStart <= 16_384) {
+        raw = extractSimpleTag(xml.slice(tgContentStart, tgEnd), 'Titel', 8_192);
+      }
+    }
+  }
+  raw = raw ?? extractSimpleTag(xml, 'ShortTitle') ?? extractSimpleTag(xml, 'Title');
+  if (!raw) return fallback;
+  const cleaned = stripXmlTags(raw).replace(/\n+/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+export function normalizeLoveSection(section: string): string {
+  return section.trim().replace(/^§+\s*/, '').replace(/\.+$/, '').replace(/\s+/g, '').toLowerCase();
 }
 
 export function parseParagraffer(xml: string): ParsedParagraf[] {
@@ -87,6 +133,9 @@ export function buildRetsinfoQuery(query: string): string {
 }
 
 export class LoveClient {
+  private xmlCache = new Map<string, { at: number; doc: ParsedLoveXml }>();
+  private xmlInflight = new Map<string, Promise<ParsedLoveXml>>();
+
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   private async runSearch(tParam: string, includeHistory: boolean, limit: number): Promise<{ total: number; documents: LoveHit[] }> {
@@ -99,11 +148,17 @@ export class LoveClient {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Retsinformation search answered HTTP ${res.status}`);
-    const data = (await res.json()) as { resultCount?: number; documents?: LoveHit[] };
-    let docs = data.documents ?? [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Retsinformation search answered HTTP ${res.status}`);
+    }
+    const raw = (await res.json()) as { resultCount?: number; documents?: LoveHit[] } | null;
+    const data = raw && typeof raw === 'object' ? raw : {};
+    let docs = Array.isArray(data.documents)
+      ? data.documents.filter((d): d is LoveHit => Boolean(d && typeof d === 'object'))
+      : [];
     if (!includeHistory) docs = docs.filter((d) => !d.isHistoryFlag);
-    return { total: data.resultCount ?? docs.length, documents: docs.slice(0, limit) };
+    return { total: typeof data.resultCount === 'number' ? data.resultCount : docs.length, documents: docs.slice(0, limit) };
   }
 
   async search(query: string, includeHistory = false, limit = 8): Promise<{ total: number; documents: LoveHit[] }> {
@@ -116,7 +171,7 @@ export class LoveClient {
     return this.runSearch(raw, includeHistory, limit);
   }
 
-  async fetchXml(eliLink: string): Promise<{ url: string; title: string; paragraffer: ParsedParagraf[] }> {
+  async fetchXml(eliLink: string): Promise<ParsedLoveXml> {
     const cleanPath = eliLink
       .trim()
       .replace(/^https?:\/\/www\.retsinformation\.dk/i, '')
@@ -125,24 +180,41 @@ export class LoveClient {
     if (!/^\/eli\/[a-z0-9/_-]+$/i.test(cleanPath) || cleanPath.includes('..') || cleanPath.includes('//')) {
       throw new Error(`Expected an ELI link starting with "/eli/" (from love_search), got "${eliLink}".`);
     }
-    const { res } = await fetchWithRedirectGuard(
-      this.fetchImpl,
-      `${BASE}${cleanPath}/xml`,
-      { headers: { 'user-agent': UA, accept: 'application/xml, text/xml' } },
-      { allowedHostPattern: RETSINFO_HOST_RE, label: 'Retsinformation', timeoutMs: 12_000 },
-    );
-    if (!res.ok) throw new Error(`Retsinformation XML (${cleanPath}) answered HTTP ${res.status}`);
-    const xml = await res.text();
-    const titleMatch =
-      xml.match(/<DocumentTitle>([\s\S]*?)<\/DocumentTitle>/) ??
-      xml.match(/<TitelGruppe>[\s\S]*?<Titel>([\s\S]*?)<\/Titel>/) ??
-      xml.match(/<ShortTitle>([\s\S]*?)<\/ShortTitle>/) ??
-      xml.match(/<Title>([\s\S]*?)<\/Title>/);
-    const title = titleMatch ? stripXmlTags(titleMatch[1]!).replace(/\n+/g, ' ') : cleanPath;
-    return {
-      url: `${BASE}${cleanPath}`,
-      title,
-      paragraffer: parseParagraffer(xml),
-    };
+
+    const cached = this.xmlCache.get(cleanPath);
+    if (cached && Date.now() - cached.at < XML_CACHE_TTL_MS) {
+      return cached.doc;
+    }
+    const inflight = this.xmlInflight.get(cleanPath);
+    if (inflight) return inflight;
+
+    const req = (async () => {
+      const { res } = await fetchWithRedirectGuard(
+        this.fetchImpl,
+        `${BASE}${cleanPath}/xml`,
+        { headers: { 'user-agent': UA, accept: 'application/xml, text/xml' } },
+        { allowedHostPattern: RETSINFO_HOST_RE, label: 'Retsinformation', timeoutMs: 12_000 },
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Retsinformation XML (${cleanPath}) answered HTTP ${res.status}`);
+      }
+      const xml = await readTextBounded(res, MAX_LOVE_XML_BYTES, 'Retsinformation XML');
+      const title = extractLoveXmlTitle(xml, cleanPath);
+      const doc: ParsedLoveXml = {
+        url: `${BASE}${cleanPath}`,
+        title,
+        paragraffer: parseParagraffer(xml),
+      };
+      if (xml.trim().length > 0) {
+        setBoundedCache(this.xmlCache, cleanPath, { at: Date.now(), doc }, XML_CACHE_MAX_ENTRIES);
+      }
+      return doc;
+    })().finally(() => {
+      this.xmlInflight.delete(cleanPath);
+    });
+
+    this.xmlInflight.set(cleanPath, req);
+    return req;
   }
 }

@@ -124,7 +124,7 @@ function addCalendarDays(ymd: string, delta: number): string {
 
 export function resolveDsoName(raw: string): string {
   const key = raw.trim().toLowerCase();
-  if (DSO_ALIASES[key]) return DSO_ALIASES[key]!;
+  if (Object.hasOwn(DSO_ALIASES, key)) return DSO_ALIASES[key]!;
   for (const [alias, owner] of Object.entries(DSO_ALIASES)) {
     const re = new RegExp(`(?<![a-zæøå0-9])${escapeRegExp(alias)}(?![a-zæøå0-9])`, 'i');
     if (re.test(key)) return owner;
@@ -133,8 +133,10 @@ export function resolveDsoName(raw: string): string {
 }
 
 export class EnergiClient {
-  private tariffCache = new Map<string, { at: number; schedule?: GridTariffSchedule }>();
+  private tariffCache = new Map<string, { at: number; schedule: GridTariffSchedule }>();
+  private tariffInflight = new Map<string, Promise<GridTariffSchedule | undefined>>();
   private varmeCache?: { at: number; sourceUrl: string; utilities: FjernvarmeUtility[] };
+  private varmeInflight?: Promise<{ sourceUrl: string; utilities: FjernvarmeUtility[] }>;
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
@@ -146,121 +148,152 @@ export class EnergiClient {
     const hit = this.tariffCache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.schedule;
 
-    const isResidential = (r: RawDatahubRecord) =>
-      /DT_C_01|NETTARIF_C|C_01/i.test(r.ChargeTypeCode ?? '') ||
-      /nettarif\s*c\b|c-kunde|privat|0,4\s*kv/i.test(`${r.Note ?? ''} ${r.Description ?? ''}`);
-    const isActiveToday = (r: RawDatahubRecord) => {
-      const from = (r.ValidFrom ?? '').slice(0, 10);
-      if (!from) return false;
-      const to = r.ValidTo ? r.ValidTo.slice(0, 10) : '9999-12-31';
-      return from <= today && today < to;
-    };
+    const existing = this.tariffInflight.get(key);
+    if (existing) return existing;
 
-    const fetchRows = async (filterObj: Record<string, string[]>, limit: number): Promise<RawDatahubRecord[]> => {
-      const url = `${DATAHUB_URL}?end=${encodeURIComponent(tomorrow)}&filter=${encodeURIComponent(JSON.stringify(filterObj))}&sort=ValidFrom%20DESC&limit=${limit}`;
-      const res = await this.fetchImpl(
-        url,
-        withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
-      );
-      if (!res.ok) throw new Error(`Energinet DatahubPricelist answered HTTP ${res.status}`);
-      const body = (await res.json()) as { records?: RawDatahubRecord[] };
-      return body.records ?? [];
-    };
+    const promise = (async (): Promise<GridTariffSchedule | undefined> => {
+      const isResidential = (r: RawDatahubRecord) =>
+        /DT_C_01|NETTARIF_C|C_01/i.test(r.ChargeTypeCode ?? '') ||
+        /nettarif\s*c\b|c-kunde|privat|0,4\s*kv/i.test(`${r.Note ?? ''} ${r.Description ?? ''}`);
+      const isActiveToday = (r: RawDatahubRecord) => {
+        const from = (r.ValidFrom ?? '').slice(0, 10);
+        if (!from) return false;
+        const to = r.ValidTo ? r.ValidTo.slice(0, 10) : '9999-12-31';
+        return from <= today && today < to;
+      };
 
-    // Fast path (1 request): query common Danish residential Nettarif C note labels directly so
-    // frequent commercial A/B rows (e.g. Radius weekend tariffs) cannot crowd out Nettarif C.
-    const residentialNotes = [
-      'Nettarif C',
-      'Nettarif C time',
-      'Nettarif C forbrug',
-      'Nettarif C - timeafregnet',
-      'Nettarif C (0,4 kV)',
-      'Nettarif C skabelon',
-    ];
-    let records = await fetchRows({ ChargeOwner: [owner], ChargeType: ['D03'], Note: residentialNotes }, 30);
-    let chosen =
-      records.find((r) => isActiveToday(r) && typeof r.Price1 === 'number') ??
-      records.find((r) => typeof r.Price1 === 'number');
+      const fetchRows = async (filterObj: Record<string, string[]>, limit: number): Promise<RawDatahubRecord[]> => {
+        const url = `${DATAHUB_URL}?end=${encodeURIComponent(tomorrow)}&filter=${encodeURIComponent(JSON.stringify(filterObj))}&sort=ValidFrom%20DESC&limit=${limit}`;
+        const res = await this.fetchImpl(
+          url,
+          withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
+        );
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(`Energinet DatahubPricelist answered HTTP ${res.status}`);
+        }
+        const body = (await res.json()) as { records?: unknown } | null;
+        return Array.isArray(body?.records) ? (body.records as RawDatahubRecord[]) : [];
+      };
 
-    // Fallback for smaller DSOs that use a custom Note label for residential C tariffs.
-    if (!chosen) {
-      records = await fetchRows({ ChargeOwner: [owner], ChargeType: ['D03'] }, 200);
-      chosen =
-        records.find((r) => isResidential(r) && isActiveToday(r) && typeof r.Price1 === 'number') ??
-        records.find((r) => isResidential(r) && typeof r.Price1 === 'number') ??
+      // Fast path (1 request): query common Danish residential Nettarif C note labels directly so
+      // frequent commercial A/B rows (e.g. Radius weekend tariffs) cannot crowd out Nettarif C.
+      const residentialNotes = [
+        'Nettarif C',
+        'Nettarif C time',
+        'Nettarif C forbrug',
+        'Nettarif C - timeafregnet',
+        'Nettarif C (0,4 kV)',
+        'Nettarif C skabelon',
+      ];
+      let records = await fetchRows({ ChargeOwner: [owner], ChargeType: ['D03'], Note: residentialNotes }, 30);
+      let chosen =
         records.find((r) => isActiveToday(r) && typeof r.Price1 === 'number') ??
         records.find((r) => typeof r.Price1 === 'number');
-    }
 
-    if (!chosen) {
-      setBoundedCache(this.tariffCache, key, { at: Date.now(), schedule: undefined }, 64);
-      return undefined;
-    }
+      // Fallback for smaller DSOs that use a custom Note label for residential C tariffs.
+      if (!chosen) {
+        records = await fetchRows({ ChargeOwner: [owner], ChargeType: ['D03'] }, 200);
+        chosen =
+          records.find((r) => isResidential(r) && isActiveToday(r) && typeof r.Price1 === 'number') ??
+          records.find((r) => isResidential(r) && typeof r.Price1 === 'number') ??
+          records.find((r) => isActiveToday(r) && typeof r.Price1 === 'number') ??
+          records.find((r) => typeof r.Price1 === 'number');
+      }
 
-    const hourlyExclVat: number[] = [];
-    for (let h = 1; h <= 24; h++) {
-      const v = chosen[`Price${h}`];
-      const num = typeof v === 'number' && Number.isFinite(v) ? v : hourlyExclVat[hourlyExclVat.length - 1] ?? 0;
-      hourlyExclVat.push(Math.round(num * 10000) / 10000);
-    }
-    const hourlyInclVat = hourlyExclVat.map((v) => Math.round(v * 1.25 * 1000) / 1000);
-    const lowDkkInclVat = Math.min(...hourlyInclVat);
-    const peakDkkInclVat = Math.max(...hourlyInclVat);
-    const distinct = [...new Set(hourlyInclVat)].sort((a, b) => a - b);
-    const highDkkInclVat = distinct.length >= 3 ? distinct[1]! : peakDkkInclVat;
+      if (!chosen) {
+        return undefined;
+      }
 
-    const schedule: GridTariffSchedule = {
-      chargeOwner: chosen.ChargeOwner ?? owner,
-      chargeTypeCode: chosen.ChargeTypeCode ?? 'D03',
-      note: chosen.Note ?? 'Nettarif C',
-      description: chosen.Description,
-      validFrom: (chosen.ValidFrom ?? '').slice(0, 10),
-      validTo: chosen.ValidTo ? chosen.ValidTo.slice(0, 10) : undefined,
-      hourlyExclVat,
-      hourlyInclVat,
-      lowDkkInclVat,
-      highDkkInclVat,
-      peakDkkInclVat,
-    };
-    setBoundedCache(this.tariffCache, key, { at: Date.now(), schedule }, 64);
-    return schedule;
+      const hourlyExclVat: number[] = [];
+      for (let h = 1; h <= 24; h++) {
+        const v = chosen[`Price${h}`];
+        const num = typeof v === 'number' && Number.isFinite(v) ? v : hourlyExclVat[hourlyExclVat.length - 1] ?? 0;
+        hourlyExclVat.push(Math.round(num * 10000) / 10000);
+      }
+      const hourlyInclVat = hourlyExclVat.map((v) => Math.round(v * 1.25 * 1000) / 1000);
+      const lowDkkInclVat = Math.min(...hourlyInclVat);
+      const peakDkkInclVat = Math.max(...hourlyInclVat);
+      const distinct = [...new Set(hourlyInclVat)].sort((a, b) => a - b);
+      const highDkkInclVat = distinct.length >= 3 ? distinct[1]! : peakDkkInclVat;
+
+      const schedule: GridTariffSchedule = {
+        chargeOwner: chosen.ChargeOwner ?? owner,
+        chargeTypeCode: chosen.ChargeTypeCode ?? 'D03',
+        note: chosen.Note ?? 'Nettarif C',
+        description: chosen.Description,
+        validFrom: (chosen.ValidFrom ?? '').slice(0, 10),
+        validTo: chosen.ValidTo ? chosen.ValidTo.slice(0, 10) : undefined,
+        hourlyExclVat,
+        hourlyInclVat,
+        lowDkkInclVat,
+        highDkkInclVat,
+        peakDkkInclVat,
+      };
+      setBoundedCache(this.tariffCache, key, { at: Date.now(), schedule }, 64);
+      return schedule;
+    })();
+
+    this.tariffInflight.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      if (this.tariffInflight.get(key) === promise) this.tariffInflight.delete(key);
+    }
   }
 
   async loadFjernvarme(): Promise<{ sourceUrl: string; utilities: FjernvarmeUtility[] }> {
     if (this.varmeCache && Date.now() - this.varmeCache.at < CACHE_TTL_MS) {
       return { sourceUrl: this.varmeCache.sourceUrl, utilities: this.varmeCache.utilities };
     }
+    if (this.varmeInflight) return this.varmeInflight;
 
-    const FORSYNING_HOST_RE = /^(?:www\.)?forsyningstilsynet\.dk$/i;
-    let csvUrl = FJERNVARME_FALLBACK_CSV;
-    try {
-      const idxRes = await this.fetchImpl(
-        FJERNVARME_INDEX_URL,
-        withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } }, 8000),
-      );
-      if (idxRes.ok) {
-        const html = await idxRes.text();
-        const m = html.match(/href="([^"]*fjernvarmepriser[^"]*-priser\.csv)"/i);
-        if (m?.[1]) {
-          const candidate = new URL(m[1], FJERNVARME_INDEX_URL).toString();
-          assertHttpsAllowedHost(candidate, FORSYNING_HOST_RE, 'Forsyningstilsynet CSV');
-          csvUrl = candidate;
+    const promise = (async () => {
+      const FORSYNING_HOST_RE = /^(?:www\.)?forsyningstilsynet\.dk$/i;
+      let csvUrl = FJERNVARME_FALLBACK_CSV;
+      try {
+        const idxRes = await this.fetchImpl(
+          FJERNVARME_INDEX_URL,
+          withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } }, 8000),
+        );
+        if (idxRes.ok) {
+          const html = await idxRes.text();
+          const m = html.match(/href="([^"]*fjernvarmepriser[^"]*-priser\.csv)"/i);
+          if (m?.[1]) {
+            const candidate = new URL(m[1], FJERNVARME_INDEX_URL).toString();
+            assertHttpsAllowedHost(candidate, FORSYNING_HOST_RE, 'Forsyningstilsynet CSV');
+            csvUrl = candidate;
+          }
+        } else {
+          await idxRes.body?.cancel().catch(() => undefined);
         }
+      } catch {
+        // Fall back to known latest CSV URL
       }
-    } catch {
-      // Fall back to known latest CSV URL
-    }
 
-    const { res: csvRes } = await fetchWithRedirectGuard(
-      this.fetchImpl,
-      csvUrl,
-      { headers: { 'user-agent': UA, accept: 'text/csv,text/plain' } },
-      { allowedHostPattern: FORSYNING_HOST_RE, label: 'Forsyningstilsynet CSV' },
-    );
-    if (!csvRes.ok) throw new Error(`Forsyningstilsynet Fjernvarmepriser CSV answered HTTP ${csvRes.status}`);
-    const utilities = parseFjernvarmeCsv(await csvRes.text());
-    this.varmeCache = { at: Date.now(), sourceUrl: csvUrl, utilities };
-    return { sourceUrl: csvUrl, utilities };
+      const { res: csvRes } = await fetchWithRedirectGuard(
+        this.fetchImpl,
+        csvUrl,
+        { headers: { 'user-agent': UA, accept: 'text/csv,text/plain' } },
+        { allowedHostPattern: FORSYNING_HOST_RE, label: 'Forsyningstilsynet CSV' },
+      );
+      if (!csvRes.ok) {
+        await csvRes.body?.cancel().catch(() => undefined);
+        throw new Error(`Forsyningstilsynet Fjernvarmepriser CSV answered HTTP ${csvRes.status}`);
+      }
+      const utilities = parseFjernvarmeCsv(await csvRes.text());
+      if (utilities.length > 0) {
+        this.varmeCache = { at: Date.now(), sourceUrl: csvUrl, utilities };
+      }
+      return { sourceUrl: csvUrl, utilities };
+    })();
+
+    this.varmeInflight = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.varmeInflight === promise) this.varmeInflight = undefined;
+    }
   }
 
   async searchFjernvarme(opts: {

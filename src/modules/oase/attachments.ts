@@ -10,6 +10,7 @@ import { createCipheriv, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { oaseConfigDir } from './store.js';
 
 export const OASE_ENCRYPTED_MIME = 'application/x.oase-encrypted';
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -21,10 +22,18 @@ export interface AttachmentInput {
   mime?: string;
 }
 
+export interface ValidatedAttachment {
+  realPath: string;
+  name: string;
+  size: number;
+  mime?: string;
+}
+
 export interface LoadedAttachment {
   data: Buffer;
   name: string;
   mime: string;
+  realPath?: string;
   width?: number;
   height?: number;
 }
@@ -138,8 +147,9 @@ const BLOCKED_HOME_DIRS = [
   '.kube',
 ];
 
-function expandHome(p: string): string {
-  return p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p;
+function expandHome(p: string, env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.HOME || os.homedir();
+  return p === '~' || p.startsWith('~/') ? path.join(home, p.slice(1)) : p;
 }
 
 function isSecretLooking(base: string): boolean {
@@ -153,7 +163,42 @@ function isSecretLooking(base: string): boolean {
   );
 }
 
-export async function loadAttachment(input: AttachmentInput, maxBytes = MAX_UPLOAD_BYTES): Promise<LoadedAttachment> {
+async function resolveDirReal(rawDir: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const resolved = path.resolve(expandHome(rawDir, env));
+  return fs.realpath(resolved).catch(() => resolved);
+}
+
+async function collectBlockedDirs(env: NodeJS.ProcessEnv): Promise<Array<{ dir: string; label: string }>> {
+  const homes = new Set<string>();
+  homes.add(await fs.realpath(os.homedir()).catch(() => os.homedir()));
+  const envHome = env.HOME?.trim();
+  if (envHome) {
+    homes.add(await fs.realpath(path.resolve(envHome)).catch(() => path.resolve(envHome)));
+  }
+  const blocked: Array<{ dir: string; label: string }> = [];
+  for (const home of homes) {
+    for (const d of BLOCKED_HOME_DIRS) {
+      blocked.push({ dir: path.join(home, d), label: `~/${d}` });
+    }
+  }
+  const dynamicEntries: Array<[string | undefined, string]> = [
+    [oaseConfigDir(env), 'Oase config dir'],
+    [env.DK_MCP_DIR?.trim(), 'DK_MCP_DIR'],
+    [env.DBA_MCP_DIR?.trim(), 'DBA_MCP_DIR'],
+    [env.AULA_MCP_DIR?.trim(), 'AULA_MCP_DIR'],
+  ];
+  for (const [raw, label] of dynamicEntries) {
+    if (!raw) continue;
+    blocked.push({ dir: await resolveDirReal(raw, env), label });
+  }
+  return blocked;
+}
+
+export async function validateAttachment(
+  input: AttachmentInput,
+  maxBytes = MAX_UPLOAD_BYTES,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ValidatedAttachment> {
   const raw = input.path?.trim();
   if (!raw) throw new AttachmentError('Attachment path is empty.');
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
@@ -161,15 +206,14 @@ export async function loadAttachment(input: AttachmentInput, maxBytes = MAX_UPLO
   }
   let real: string;
   try {
-    real = await fs.realpath(path.resolve(expandHome(raw)));
+    real = await fs.realpath(path.resolve(expandHome(raw, env)));
   } catch {
     throw new AttachmentError(`File not found: ${raw}`);
   }
-  const home = await fs.realpath(os.homedir()).catch(() => os.homedir());
-  for (const d of BLOCKED_HOME_DIRS) {
-    const blocked = path.join(home, d);
+  const blockedDirs = await collectBlockedDirs(env);
+  for (const { dir: blocked, label } of blockedDirs) {
     if (real === blocked || real.startsWith(blocked + path.sep)) {
-      throw new AttachmentError(`Refusing to send ${raw}: it is inside ~/${d}, which holds credentials.`);
+      throw new AttachmentError(`Refusing to send ${raw}: it is inside ${label}, which holds credentials.`);
     }
   }
   if (isSecretLooking(path.basename(real))) {
@@ -181,18 +225,51 @@ export async function loadAttachment(input: AttachmentInput, maxBytes = MAX_UPLO
   if (st.size > maxBytes) {
     throw new AttachmentError(`File too large: ${raw} is ${st.size} bytes (limit ${maxBytes}).`);
   }
-  const data = await fs.readFile(real);
   const name = (input.name?.trim() || path.basename(real)).replace(/[\\/]/g, '_');
+  const mimeOverride = input.mime?.trim();
+  if (mimeOverride && !/^[\w.+-]+\/[\w.+-]+$/.test(mimeOverride)) {
+    throw new AttachmentError(`Invalid mime type: ${mimeOverride}`);
+  }
+  return { realPath: real, name, size: st.size, mime: mimeOverride };
+}
+
+export async function validateAttachments(
+  inputs: AttachmentInput[],
+  env: NodeJS.ProcessEnv = process.env,
+  maxBytes = MAX_UPLOAD_BYTES,
+): Promise<ValidatedAttachment[]> {
+  if (inputs.length === 0) return [];
+  if (inputs.length > MAX_ATTACHMENTS) {
+    throw new AttachmentError(`Too many attachments (${inputs.length}; limit ${MAX_ATTACHMENTS}).`);
+  }
+  const validated: ValidatedAttachment[] = [];
+  for (const input of inputs) {
+    validated.push(await validateAttachment(input, maxBytes, env));
+  }
+  return validated;
+}
+
+export async function loadAttachment(
+  input: AttachmentInput,
+  maxBytes = MAX_UPLOAD_BYTES,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LoadedAttachment> {
+  const checked = await validateAttachment(input, maxBytes, env);
+  const data = await fs.readFile(checked.realPath);
+  if (data.length === 0) throw new AttachmentError(`File is empty: ${input.path}`);
+  if (data.length > maxBytes) {
+    throw new AttachmentError(`File too large: ${input.path} is ${data.length} bytes (limit ${maxBytes}).`);
+  }
   const mime =
-    input.mime?.trim() ||
+    checked.mime ||
     sniffMimeFromBytes(data) ||
-    MIME_BY_EXT[path.extname(real).toLowerCase()] ||
+    MIME_BY_EXT[path.extname(checked.realPath).toLowerCase()] ||
     'application/octet-stream';
   if (!/^[\w.+-]+\/[\w.+-]+$/.test(mime)) {
     throw new AttachmentError(`Invalid mime type: ${mime}`);
   }
   const dims = mime.startsWith('image/') ? imageSize(data) : undefined;
-  return { data, name, mime, width: dims?.width, height: dims?.height };
+  return { data, name: checked.name, mime, realPath: checked.realPath, width: dims?.width, height: dims?.height };
 }
 
 export interface EncryptedContainerMeta {

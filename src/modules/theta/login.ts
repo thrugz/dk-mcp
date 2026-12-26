@@ -13,10 +13,65 @@ async function promptLine(rl: ReturnType<typeof createInterface>, question: stri
   return (await rl.question(question)).trim();
 }
 
-async function promptSecret(question: string): Promise<string> {
-  stderr.write(question);
-  if (!stdin.isTTY) {
-    const rl = createInterface({ input: stdin, output: stderr });
+/** Strip ANSI escape sequences and apply printable chars/backspaces to a password buffer. */
+export function applySecretInput(
+  buf: string,
+  chunk: string,
+  state: { inEscape: boolean; inCsi: boolean } = { inEscape: false, inCsi: false },
+): { buf: string; action: 'continue' | 'submit' | 'cancel' } {
+  for (let i = 0; i < chunk.length; i++) {
+    const ch = chunk[i]!;
+    const code = ch.charCodeAt(0);
+    if (state.inEscape) {
+      if (state.inCsi) {
+        if (code >= 0x40 && code <= 0x7e) {
+          state.inEscape = false;
+          state.inCsi = false;
+        }
+        continue;
+      }
+      if (ch === '[') {
+        state.inCsi = true;
+        continue;
+      }
+      if (ch === 'O') {
+        // SS3 sequence: skip next final byte
+        state.inCsi = true;
+        continue;
+      }
+      state.inEscape = false;
+      continue;
+    }
+    if (ch === '\u001b') {
+      state.inEscape = true;
+      state.inCsi = false;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      return { buf, action: 'submit' };
+    }
+    if (ch === '\u0003' || ch === '\u0004') {
+      return { buf, action: 'cancel' };
+    }
+    if (ch === '\u007f' || ch === '\b') {
+      buf = buf.slice(0, -1);
+      continue;
+    }
+    // Ignore other ASCII control characters
+    if (code < 0x20) continue;
+    buf += ch;
+  }
+  return { buf, action: 'continue' };
+}
+
+export async function promptSecret(
+  question: string,
+  input: NodeJS.ReadStream = stdin,
+  output: NodeJS.WriteStream = stderr,
+): Promise<string> {
+  output.write(question);
+  if (!input.isTTY) {
+    const rl = createInterface({ input, output });
     try {
       return (await rl.question('')).trim();
     } finally {
@@ -24,37 +79,54 @@ async function promptSecret(question: string): Promise<string> {
     }
   }
   return new Promise<string>((resolve, reject) => {
-    const wasRaw = stdin.isRaw;
-    stdin.setRawMode(true);
-    stdin.resume();
+    const wasRaw = input.isRaw;
+    if (typeof input.setRawMode === 'function') input.setRawMode(true);
+    input.resume();
     let buf = '';
-    const onData = (chunk: Buffer) => {
-      const s = chunk.toString('utf8');
-      for (const ch of s) {
-        if (ch === '\r' || ch === '\n') {
-          stdin.removeListener('data', onData);
-          stdin.setRawMode(Boolean(wasRaw));
-          stdin.pause();
-          stderr.write('\n');
-          resolve(buf);
-          return;
-        }
-        if (ch === '\u0003') {
-          stdin.removeListener('data', onData);
-          stdin.setRawMode(Boolean(wasRaw));
-          stdin.pause();
-          stderr.write('\n');
-          reject(new Error('Login cancelled.'));
-          return;
-        }
-        if (ch === '\u007f' || ch === '\b') {
-          buf = buf.slice(0, -1);
-        } else {
-          buf += ch;
-        }
+    const escState = { inEscape: false, inCsi: false };
+    let settled = false;
+    const cleanup = () => {
+      input.removeListener('data', onData);
+      input.removeListener('end', onEof);
+      input.removeListener('close', onEof);
+      input.removeListener('error', onError);
+      if (typeof input.setRawMode === 'function') input.setRawMode(Boolean(wasRaw));
+      input.pause();
+    };
+    const onEof = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      output.write('\n');
+      reject(new Error('Login cancelled (EOF).'));
+    };
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const res = applySecretInput(buf, s, escState);
+      buf = res.buf;
+      if (res.action === 'submit') {
+        settled = true;
+        cleanup();
+        output.write('\n');
+        resolve(buf);
+      } else if (res.action === 'cancel') {
+        settled = true;
+        cleanup();
+        output.write('\n');
+        reject(new Error('Login cancelled.'));
       }
     };
-    stdin.on('data', onData);
+    input.on('data', onData);
+    input.once('end', onEof);
+    input.once('close', onEof);
+    input.once('error', onError);
   });
 }
 

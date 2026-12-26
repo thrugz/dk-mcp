@@ -1,5 +1,5 @@
 /**
- * `dba-mcp login`: opens an installed Chromium-based browser (Chrome, Brave, Edge,
+ * `dk-mcp login dba`: opens an installed Chromium-based browser (Chrome, Brave, Edge,
  * Vivaldi, Chromium; through playwright-core)
  * on DBA's login page with a fresh, throwaway profile. You log in with the email
  * code as usual; once DBA shows you as logged in, the cookies are saved encrypted
@@ -99,7 +99,7 @@ export async function login(log: (s: string) => void = (s) => process.stderr.wri
   try {
     pw = await import('playwright-core');
   } catch {
-    throw new DbaError('playwright-core is not installed. Run `npm install` in the dba-mcp folder.');
+    throw new DbaError('playwright-core is not installed. Run `npm install` in the dk-mcp folder.');
   }
   const executablePath = findBrowser();
   const profile = await mkdtemp(join(tmpdir(), 'dba-mcp-login-'));

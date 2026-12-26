@@ -67,7 +67,7 @@ export function buildCqlQuery(query: string, materialType?: string): string {
     .filter(Boolean)
     .slice(0, 8);
   if (!tokens.length) return '';
-  const base = tokens.map((t) => (/^(and|or|not|prox)$/i.test(t) ? `"${t}"` : t)).join(' and ');
+  const base = tokens.map((t) => `"${t}"`).join(' and ');
   if (!materialType || materialType === 'all') return base;
   const typeMap: Record<string, string> = {
     bog: 'term.type="bog"',
@@ -77,7 +77,7 @@ export function buildCqlQuery(query: string, materialType?: string): string {
     spil: 'term.type="spil"',
     musik: 'term.type="musik"',
   };
-  const clause = typeMap[materialType];
+  const clause = Object.hasOwn(typeMap, materialType) ? typeMap[materialType] : undefined;
   return clause ? `(${base}) and ${clause}` : base;
 }
 
@@ -112,8 +112,11 @@ export class BibliotekClient {
       `${OPENSEARCH_URL}?${params.toString()}`,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`DBC OpenSearch / Bibliotek.dk answered HTTP ${res.status}`);
-    const body = (await res.json()) as {
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`DBC OpenSearch / Bibliotek.dk answered HTTP ${res.status}`);
+    }
+    const raw = (await res.json()) as {
       searchResponse?: {
         error?: { $?: string };
         result?: {
@@ -121,7 +124,8 @@ export class BibliotekClient {
           searchResult?: { collection?: { object?: { record?: DbcRecord }[] } }[];
         };
       };
-    };
+    } | null;
+    const body = raw && typeof raw === 'object' ? raw : {};
 
     if (body.searchResponse?.error?.$) {
       throw new Error(`Bibliotek.dk search error: ${body.searchResponse.error.$}`);
@@ -129,22 +133,29 @@ export class BibliotekClient {
 
     const hitCount = Number.parseInt(body.searchResponse?.result?.hitCount?.$ ?? '0', 10) || 0;
     const items: LibraryMaterial[] = [];
+    const results = Array.isArray(body.searchResponse?.result?.searchResult)
+      ? body.searchResponse.result.searchResult
+      : [];
 
-    for (const sr of body.searchResponse?.result?.searchResult ?? []) {
-      const rec = sr.collection?.object?.[0]?.record;
-      if (!rec) continue;
-      const acId = rec.identifier?.find((i) => i['@'] === 'ac')?.$ ?? firstVal(rec.identifier) ?? '';
+    for (const sr of results) {
+      const rec = sr?.collection?.object?.[0]?.record;
+      if (!rec || typeof rec !== 'object') continue;
+      const acId =
+        (Array.isArray(rec.identifier) ? rec.identifier.find((i) => i?.['@'] === 'ac')?.$ : undefined) ??
+        firstVal(rec.identifier) ??
+        '';
       // PID format in DBC OpenSearch is "<faust>|<agency>", bibliotek.dk uses "work-of:<agency>-basis:<faust>"
       const parts = acId.split('|');
       const title = firstVal(rec.title) ?? 'Ukendt titel';
       const searchUrl =
-        parts.length === 2
-          ? `https://bibliotek.dk/materiale/${encodeURIComponent(title.toLowerCase().replace(/[^a-z0-9]+/g, '-'))}/work-of%3A${parts[1]}-basis%3A${parts[0]}`
+        parts.length === 2 && parts[0] && parts[1]
+          ? `https://bibliotek.dk/materiale/${encodeURIComponent(title.toLowerCase().replace(/[^a-z0-9]+/g, '-'))}/work-of%3A${encodeURIComponent(parts[1])}-basis%3A${encodeURIComponent(parts[0])}`
           : `https://bibliotek.dk/find?q.all=${encodeURIComponent(title)}`;
+      const creators = allVals(rec.creator, 3);
       items.push({
         pid: acId,
         title,
-        creators: allVals(rec.creator, 3).length ? allVals(rec.creator, 3) : allVals(rec.contributor, 2),
+        creators: creators.length ? creators : allVals(rec.contributor, 2),
         type: firstVal(rec.type),
         year: firstVal(rec.date),
         publisher: firstVal(rec.publisher),

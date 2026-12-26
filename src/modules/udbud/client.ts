@@ -45,8 +45,9 @@ function pickLocalized(obj?: Record<string, string | string[]> | string): string
     }
     return undefined;
   };
+  if (Array.isArray(obj)) return pickVal(obj);
   for (const lang of ['dan', 'eng', 'mul']) {
-    const found = pickVal(obj[lang]);
+    const found = Object.hasOwn(obj, lang) ? pickVal(obj[lang]) : undefined;
     if (found) return found;
   }
   for (const v of Object.values(obj)) {
@@ -119,19 +120,33 @@ export class UdbudClient {
         body: JSON.stringify(payload),
       }),
     );
-    if (!res.ok) throw new Error(`EU TED API answered HTTP ${res.status}`);
-    const body = (await res.json()) as { totalNoticeCount?: number; notices?: RawTedNotice[] };
-    const items: DanishTender[] = (body.notices ?? []).map((n) => {
-      const pubNo = (n['publication-number'] ?? '').trim();
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`EU TED API answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as { totalNoticeCount?: unknown; notices?: unknown })
+        : {};
+    const rawNotices = Array.isArray(body.notices)
+      ? body.notices.filter((n): n is RawTedNotice => Boolean(n) && typeof n === 'object' && !Array.isArray(n))
+      : [];
+    const items: DanishTender[] = rawNotices.map((n) => {
+      const pubNo = typeof n['publication-number'] === 'string' ? n['publication-number'].trim() : '';
       const rawCpv = n['classification-cpv'];
-      const cpvCodes = Array.isArray(rawCpv) ? rawCpv.slice(0, 4) : rawCpv ? [rawCpv] : [];
+      const cpvCodes = Array.isArray(rawCpv)
+        ? rawCpv.filter((c): c is string => typeof c === 'string').slice(0, 4)
+        : typeof rawCpv === 'string' && rawCpv
+          ? [rawCpv]
+          : [];
       const title = pickLocalized(n['notice-title']) ?? `Offentligt udbud ${pubNo}`;
       const rawDeadline = firstStr(n['deadline-receipt-tender-date-lot']);
       return {
         publicationNumber: pubNo,
         title,
         buyer: pickLocalized(n['buyer-name']) ?? 'Dansk ordregiver',
-        publicationDate: n['publication-date']?.slice(0, 10),
+        publicationDate: typeof n['publication-date'] === 'string' ? n['publication-date'].slice(0, 10) : undefined,
         deadline: rawDeadline ? rawDeadline.replace(/(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*/, '$1 $2') : undefined,
         cpvCodes,
         city: firstStr(n['place-of-performance-city-lot']),
@@ -140,7 +155,11 @@ export class UdbudClient {
       };
     });
 
-    const out = { total: body.totalNoticeCount ?? items.length, items };
+    const total =
+      typeof body.totalNoticeCount === 'number' && Number.isFinite(body.totalNoticeCount)
+        ? body.totalNoticeCount
+        : items.length;
+    const out = { total, items };
     setBoundedCache(this.cache, key, { at: Date.now(), value: out }, 128);
     return out;
   }

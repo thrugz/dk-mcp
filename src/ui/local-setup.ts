@@ -111,7 +111,7 @@ const LOCAL_COPY: Record<
     h1: 'Control your Danish AI tools.',
     lead: 'Everything here stays on your own computer. Bank credentials and sessions are encrypted with AES-256-GCM (Keychain on macOS) and never leave your device.',
     sec1H2: '01 / Service Status',
-    sec1Sub: 'Live overview of all 39 DK-MCP modules on this machine.',
+    sec1Sub: `Live overview of all ${ALL_SERVICES.length} DK-MCP modules on this machine.`,
     loading: 'Loading…',
     ready: 'Ready',
     setup: 'Setup',
@@ -130,7 +130,7 @@ const LOCAL_COPY: Record<
     sec3H2: '03 / Pick Modules & Connect Your AI Client',
     sec3SubHtml:
       'Tick only the modules you want (or enable Compact 2-tool mode), then save directly to <code>claude_desktop_config.json</code> or copy the local stdio MCP JSON.',
-    presetAllCompact: 'All 39 (Compact · 2 tools)',
+    presetAllCompact: `All ${DEFAULT_SERVICES.length} (Compact · 2 tools)`,
     presetPersonal: 'Personal only',
     presetEveryday: 'Everyday',
     presetShopping: 'Shopping',
@@ -168,7 +168,7 @@ const LOCAL_COPY: Record<
     h1: 'Styr dine danske AI-værktøjer.',
     lead: 'Alt her forbliver på din egen computer. Banknøgler og sessioner krypteres med AES-256-GCM (Nøglering på macOS) og forlader aldrig din enhed.',
     sec1H2: '01 / Tjenestestatus',
-    sec1Sub: 'Live overblik over alle 39 DK-MCP-moduler på denne maskine.',
+    sec1Sub: `Live overblik over alle ${ALL_SERVICES.length} DK-MCP-moduler på denne maskine.`,
     loading: 'Indlæser…',
     ready: 'Klar',
     setup: 'Opsætning',
@@ -187,7 +187,7 @@ const LOCAL_COPY: Record<
     sec3H2: '03 / Vælg moduler & forbind din AI-klient',
     sec3SubHtml:
       'Vælg kun de moduler du bruger (eller slå Kompakt 2-værktøjs tilstand til), og gem direkte i <code>claude_desktop_config.json</code> eller kopiér lokal stdio MCP JSON.',
-    presetAllCompact: 'Alle 39 (Kompakt · 2 værktøjer)',
+    presetAllCompact: `Alle ${DEFAULT_SERVICES.length} (Kompakt · 2 værktøjer)`,
     presetPersonal: 'Kun personlige',
     presetEveryday: 'Hverdag',
     presetShopping: 'Indkøb',
@@ -587,7 +587,7 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
       </div>
       <div class="local-meter">
         <div class="local-meter-row">
-          <span id="localBudgetStats">39 ${escapeHtml(c.meterModsWord)} · 2 ${escapeHtml(c.meterRouterWord)} · ~430 tok</span>
+          <span id="localBudgetStats">${DEFAULT_SERVICES.length} ${escapeHtml(c.meterModsWord)} · 2 ${escapeHtml(c.meterRouterWord)} · ~430 tok</span>
           <span class="local-meter-badge" id="localBudgetBadge">${escapeHtml(c.meterLean)}</span>
         </div>
         <div class="local-meter-track"><div class="local-meter-fill" id="localBudgetFill"></div></div>
@@ -729,14 +729,15 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
     function setLang(next) {
       try { localStorage.setItem('dk_mcp_lang', next); } catch (e) {}
       applyLang(next);
-      refreshStatus();
+      refreshStatus().catch(() => {});
     }
 
     (function initClientLang() {
       try {
         const params = new URLSearchParams(location.search);
-        const q = (params.get('lang') || '').toLowerCase();
-        if (q === 'da' || q === 'en') { applyLang(q); return; }
+        const q = (params.get('lang') || '').trim().toLowerCase();
+        if (q === 'da' || q.startsWith('da-')) { applyLang('da'); return; }
+        if (q === 'en' || q.startsWith('en-')) { applyLang('en'); return; }
         const saved = localStorage.getItem('dk_mcp_lang');
         if (saved === 'da' || saved === 'en') { applyLang(saved); return; }
         const langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
@@ -767,9 +768,16 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
     }
 
     async function refreshStatus() {
-      const r = await fetch('/api/status?lang=' + encodeURIComponent(LANG)).then(x => x.json());
+      let r;
+      try {
+        const res = await fetch('/api/status?lang=' + encodeURIComponent(LANG));
+        r = await res.json();
+      } catch (e) {
+        return;
+      }
       const grid = document.getElementById('servicesGrid');
       const dict = COPY[LANG];
+      grid.removeAttribute('data-i18n');
       grid.textContent = '';
       (r.services || []).forEach(s => {
         const card = document.createElement('div');
@@ -793,7 +801,7 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
       if (r.bank && r.bank.appId) document.getElementById('appId').value = r.bank.appId;
       if (r.bank && r.bank.configured) {
         document.getElementById('bankConnectBox').style.display = 'block';
-        loadBanks();
+        loadBanks().catch(() => {});
       }
       const conn = document.getElementById('connectedBanks');
       conn.textContent = '';
@@ -836,21 +844,31 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
     async function saveBankApp() {
       const appId = document.getElementById('appId').value.trim();
       const privateKeyPem = document.getElementById('pemKey').value.trim();
-      const r = await postJson('/api/bank/config', { appId, privateKeyPem });
       const dict = COPY[LANG];
-      if (r.ok) {
-        showMsg('bankAppMsg', dict.verifiedPrefix + r.dkBankCount + dict.verifiedSuffix, true);
-        document.getElementById('bankConnectBox').style.display = 'block';
-        loadBanks();
-        refreshStatus();
-      } else {
-        showMsg('bankAppMsg', r.error || dict.verifyFailed, false);
+      try {
+        const r = await postJson('/api/bank/config', { appId, privateKeyPem });
+        if (r.ok) {
+          showMsg('bankAppMsg', dict.verifiedPrefix + r.dkBankCount + dict.verifiedSuffix, true);
+          document.getElementById('bankConnectBox').style.display = 'block';
+          loadBanks().catch(() => {});
+          refreshStatus().catch(() => {});
+        } else {
+          showMsg('bankAppMsg', r.error || dict.verifyFailed, false);
+        }
+      } catch (e) {
+        showMsg('bankAppMsg', dict.verifyFailed, false);
       }
     }
 
     async function loadBanks() {
-      const r = await fetch('/api/bank/aspsps?country=DK').then(x => x.json());
-      if (!r.ok) return;
+      let r;
+      try {
+        const res = await fetch('/api/bank/aspsps?country=DK');
+        r = await res.json();
+      } catch (e) {
+        return;
+      }
+      if (!r || !r.ok) return;
       const sel = document.getElementById('bankSelect');
       sel.textContent = '';
       (r.banks || []).forEach(b => {
@@ -863,11 +881,15 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
 
     async function connectBank() {
       const bankName = document.getElementById('bankSelect').value;
-      const r = await postJson('/api/bank/auth', { bankName, country: 'DK' });
-      if (r.ok && typeof r.url === 'string' && r.url.startsWith('https://')) {
-        window.location.href = r.url;
-      } else {
-        showMsg('bankConnectMsg', r.error || COPY[LANG].authFailed, false);
+      try {
+        const r = await postJson('/api/bank/auth', { bankName, country: 'DK' });
+        if (r.ok && typeof r.url === 'string' && r.url.startsWith('https://')) {
+          window.location.href = r.url;
+        } else {
+          showMsg('bankConnectMsg', r.error || COPY[LANG].authFailed, false);
+        }
+      } catch (e) {
+        showMsg('bankConnectMsg', COPY[LANG].authFailed, false);
       }
     }
 
@@ -880,9 +902,13 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
       }
       const writeEnabled = document.getElementById('writeToggle').checked;
       const compactMode = document.getElementById('compactToggle').checked;
-      const r = await postJson('/api/setup/desktop', { services, writeEnabled, compactMode });
-      if (r.ok) showMsg('desktopMsg', dict.desktopSavedPrefix + r.path + dict.desktopSavedSuffix, true);
-      else showMsg('desktopMsg', r.error || dict.desktopFailed, false);
+      try {
+        const r = await postJson('/api/setup/desktop', { services, writeEnabled, compactMode });
+        if (r.ok) showMsg('desktopMsg', dict.desktopSavedPrefix + r.path + dict.desktopSavedSuffix, true);
+        else showMsg('desktopMsg', r.error || dict.desktopFailed, false);
+      } catch (e) {
+        showMsg('desktopMsg', dict.desktopFailed, false);
+      }
     }
 
     function copyLocalMcpJson() {
@@ -902,20 +928,24 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
       const entry = { command: 'npx', args: ['-y', 'dk-mcp'] };
       if (Object.keys(env).length) entry.env = env;
       const snippet = JSON.stringify({ mcpServers: { dk: entry } }, null, 2);
-      navigator.clipboard.writeText(snippet).then(() => {
-        showMsg('desktopMsg', dict.copiedMcpJson, true);
-      });
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(snippet).then(() => {
+          showMsg('desktopMsg', dict.copiedMcpJson, true);
+        }).catch(() => {});
+      }
     }
 
     document.getElementById('btnDa').addEventListener('click', () => setLang('da'));
     document.getElementById('btnEn').addEventListener('click', () => setLang('en'));
     document.getElementById('copyRedirectBtn').addEventListener('click', () => {
-      navigator.clipboard.writeText(CALLBACK_URL);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(CALLBACK_URL).catch(() => {});
+      }
     });
-    document.getElementById('saveBankBtn').addEventListener('click', saveBankApp);
-    document.getElementById('loadBanksBtn').addEventListener('click', loadBanks);
-    document.getElementById('connectBankBtn').addEventListener('click', connectBank);
-    document.getElementById('saveDesktopBtn').addEventListener('click', saveClaudeDesktop);
+    document.getElementById('saveBankBtn').addEventListener('click', () => { saveBankApp().catch(() => {}); });
+    document.getElementById('loadBanksBtn').addEventListener('click', () => { loadBanks().catch(() => {}); });
+    document.getElementById('connectBankBtn').addEventListener('click', () => { connectBank().catch(() => {}); });
+    document.getElementById('saveDesktopBtn').addEventListener('click', () => { saveClaudeDesktop().catch(() => {}); });
     document.getElementById('copyMcpBtn').addEventListener('click', copyLocalMcpJson);
     document.getElementById('compactToggle').addEventListener('change', updateLocalMeter);
     document.getElementById('writeToggle').addEventListener('change', updateLocalMeter);
@@ -924,7 +954,7 @@ function renderLocalUiPage(port: number, csrfToken: string, lang: UiLang = 'en')
       if (btn) applyLocalPreset(btn.getAttribute('data-local-preset'));
     });
 
-    refreshStatus();
+    refreshStatus().catch(() => {});
     ${SKARNLABS_SHARDS_SCRIPT}
   `;
 
@@ -951,7 +981,9 @@ export function createLocalSetupApp(port: number): Server {
     }
   };
 
-  const server = createHttpServer(async (req, res) => {
+  const server = createHttpServer((req, res) => {
+    void (async () => {
+      try {
     const addr = server.address();
     const listenPort = addr && typeof addr === 'object' ? (addr as AddressInfo).port : port;
     const effectivePort = port > 0 ? port : listenPort;
@@ -971,7 +1003,7 @@ export function createLocalSetupApp(port: number): Server {
       return;
     }
 
-    const iconAsset = DK_ICON_ROUTES[url.pathname];
+    const iconAsset = Object.hasOwn(DK_ICON_ROUTES, url.pathname) ? DK_ICON_ROUTES[url.pathname] : undefined;
     if (iconAsset && (req.method === 'GET' || req.method === 'HEAD')) {
       setLocalSecurityHeaders(res, 'api');
       res.statusCode = 200;
@@ -982,7 +1014,7 @@ export function createLocalSetupApp(port: number): Server {
       return;
     }
 
-    const fontAsset = DK_FONT_ROUTES[url.pathname];
+    const fontAsset = Object.hasOwn(DK_FONT_ROUTES, url.pathname) ? DK_FONT_ROUTES[url.pathname] : undefined;
     if (fontAsset && (req.method === 'GET' || req.method === 'HEAD')) {
       setLocalSecurityHeaders(res, 'api');
       res.statusCode = 200;
@@ -1188,7 +1220,12 @@ export function createLocalSetupApp(port: number): Server {
         const privateKeyPem = String(body.privateKeyPem ?? '').trim();
         const client = new EnableBankingClient(appId, privateKeyPem);
         const dkBanks = await client.listBanks('DK');
-        const vault = await loadBankVault().catch(() => ({ v: 1 as const, sessions: [] }));
+        const vault = await loadBankVault().catch((e: unknown) => {
+          if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') {
+            return { v: 1 as const, sessions: [] };
+          }
+          throw e;
+        });
         await saveBankVault({ ...vault, appId, privateKeyPem, redirectUrl: callbackUrl });
         json(res, 200, { ok: true, dkBankCount: dkBanks.length });
       } catch (e) {
@@ -1312,11 +1349,40 @@ export function createLocalSetupApp(port: number): Server {
       if (!check.ok) return json(res, check.status, { ok: false, error: check.error });
       try {
         const body = await readBody(req);
-        if (Array.isArray(body.services) && body.services.length === 0) {
-          return json(res, 400, { ok: false, error: 'Select at least one module.' });
+        let services: ServiceName[];
+        if (body.services === undefined) {
+          services = Array.from(parseEnabledServices('all'));
+        } else {
+          if (!Array.isArray(body.services)) {
+            return json(res, 400, { ok: false, error: 'services must be an array of module names.' });
+          }
+          if (body.services.length === 0) {
+            return json(res, 400, { ok: false, error: 'Select at least one module.' });
+          }
+          const allowed = new Set<string>(ALL_SERVICES);
+          const normalized: ServiceName[] = [];
+          const seen = new Set<string>();
+          const unknown: string[] = [];
+          for (const entry of body.services) {
+            if (typeof entry !== 'string') {
+              return json(res, 400, { ok: false, error: 'Each service must be a string.' });
+            }
+            const name = entry.trim().toLowerCase();
+            if (!allowed.has(name)) {
+              unknown.push(entry);
+            } else if (!seen.has(name)) {
+              seen.add(name);
+              normalized.push(name as ServiceName);
+            }
+          }
+          if (unknown.length > 0) {
+            return json(res, 400, {
+              ok: false,
+              error: `Unknown service(s): ${unknown.slice(0, 10).join(', ')}`,
+            });
+          }
+          services = normalized;
         }
-        const rawServices = Array.isArray(body.services) ? body.services.map(String).join(',') : 'all';
-        const services: ServiceName[] = Array.from(parseEnabledServices(rawServices));
         const writeEnabled = Boolean(body.writeEnabled);
         const mode = body.compactMode ? 'compact' : 'full';
         const cfgPath = claudeDesktopConfigPath();
@@ -1332,6 +1398,14 @@ export function createLocalSetupApp(port: number): Server {
     }
 
     json(res, 404, { error: 'Not found' });
+      } catch {
+        if (!res.headersSent) {
+          json(res, 500, { ok: false, error: 'Internal server error.' });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    })();
   });
 
   server.headersTimeout = 10_000;

@@ -2,7 +2,7 @@
  * Hidden seasonal relevance windows for DK-MCP flows, grounded in documented Danish
  * retail & everyday annual rhythms (Dansk Erhverv, Danmarks Statistik, Energinet Nettarif C):
  *   - Dec 19 – Jan 25: Post-Christmas & January sales (Januarudsalg) + gift decluttering
- *   - Jan 26 – Feb 28: Deep winter DSO peak electricity tariffs & peak winter swimming
+ *   - Jan 26 – Feb 29: Deep winter DSO peak electricity tariffs & peak winter swimming
  *   - Mar 01 – Apr 15: Spring housing market, SKAT årsopgørelse & spring car/EV season
  *   - Apr 16 – May 31: Summerhouse peak (DST seasonal high) & spring holiday weekends
  *   - Jun 01 – Jul 14: Danish summer sales (Sommersalg), sailing & island crossings
@@ -110,7 +110,7 @@ export const WORKFLOW_SEASONS: Readonly<Record<string, readonly WorkflowSeasonWi
   home_energy_audit: [
     {
       start: '01-26',
-      end: '02-28',
+      end: '02-29',
       priority: 95,
       tagEn: 'Winter peak tariffs',
       tagDa: 'Vinterens spidslast-tariffer',
@@ -121,7 +121,7 @@ export const WORKFLOW_SEASONS: Readonly<Record<string, readonly WorkflowSeasonWi
   winter_swim_check: [
     {
       start: '01-26',
-      end: '02-28',
+      end: '02-29',
       priority: 88,
       tagEn: 'Peak winter swimming',
       tagDa: 'Højsæson for vinterbadning',
@@ -324,6 +324,32 @@ export function pickSeasonalFlows(
       if (!best || w.priority > best.priority) best = w;
     }
     if (best) matches.push({ key, window: best });
+  }
+
+  if (matches.length === 0 && availableKeys.length > 0) {
+    const firstKey = availableKeys[0];
+    const fallbackKey = allowed.has('sale_deal_check')
+      ? 'sale_deal_check'
+      : (availableKeys.find((k) => {
+          const ws = Object.hasOwn(WORKFLOW_SEASONS, k) ? WORKFLOW_SEASONS[k] : undefined;
+          return Array.isArray(ws) && ws.length > 0;
+        }) ?? firstKey);
+    if (fallbackKey !== undefined) {
+      const existingWindows = Object.hasOwn(WORKFLOW_SEASONS, fallbackKey) ? WORKFLOW_SEASONS[fallbackKey] : undefined;
+      const existingWindow = existingWindows?.[0];
+      matches.push({
+        key: fallbackKey,
+        window: existingWindow ?? {
+          start: '01-01',
+          end: '12-31',
+          priority: 0,
+          tagEn: 'Featured workflow',
+          tagDa: 'Udvalgt flow',
+          reasonEn: 'Live Danish data workflow ready to run right now.',
+          reasonDa: 'Live dansk dataflow klar til brug lige nu.',
+        },
+      });
+    }
   }
 
   matches.sort((a, b) => b.window.priority - a.window.priority);

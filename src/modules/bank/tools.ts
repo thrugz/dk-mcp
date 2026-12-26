@@ -57,7 +57,14 @@ function formatMoney(amount: number, currency = 'DKK'): string {
   return currency === 'DKK' ? formatDkk(amount) : `${amount.toFixed(2)} ${currency}`;
 }
 
-export function registerBankTools(server: McpServer): void {
+export interface RegisterBankToolsOptions {
+  env?: NodeJS.ProcessEnv;
+  clientFactory?: () => Promise<EnableBankingClient | undefined>;
+}
+
+export function registerBankTools(server: McpServer, opts: RegisterBankToolsOptions = {}): void {
+  const getClient = () => (opts.clientFactory ? opts.clientFactory() : EnableBankingClient.fromVaultOrEnv(opts.env));
+
   server.registerTool(
     'bank_accounts',
     {
@@ -71,7 +78,7 @@ export function registerBankTools(server: McpServer): void {
           .describe('Action: "accounts" (default, includes status + masked IBANs), "status", "list_banks", or "disconnect"'),
         country: z.string().length(2).default('DK').describe('For list_banks: 2-letter ISO country code (default "DK")'),
         search: z.string().optional().describe('For list_banks: optional bank name filter'),
-        bankName: z.string().optional().describe('For disconnect: connected bank name to revoke'),
+        bankName: z.string().optional().describe('For disconnect: connected bank name or session ID to revoke'),
         confirm: z.boolean().optional().describe('For disconnect: pass true after user approval'),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -79,7 +86,7 @@ export function registerBankTools(server: McpServer): void {
     async ({ action, country, search, bankName, confirm }) => {
       try {
         if (action === 'list_banks') {
-          const client = await EnableBankingClient.fromVaultOrEnv();
+          const client = await getClient();
           if (!client) return ok('Enable Banking is not configured yet. Run `dk-mcp ui` to add your free personal Enable Banking app.');
           let banks = await client.listBanks(country);
           if (search) {
@@ -96,23 +103,50 @@ export function registerBankTools(server: McpServer): void {
         }
 
         if (action === 'disconnect') {
-          if (!bankName?.trim()) return fail(new Error('Provide bankName to disconnect.'));
-          const vault = await loadBankVault();
-          const idx = vault.sessions.findIndex((s) => s.bankName.toLowerCase().includes(bankName.trim().toLowerCase()));
-          if (idx < 0) return ok(`No connected bank matching "${bankName}".`);
-          const target = vault.sessions[idx]!;
-          if (!confirm) {
-            return ok(`PREVIEW: Revoke and remove ${target.bankName} (${target.accounts.length} account(s)). Pass confirm=true after user approval.`);
+          const query = bankName?.trim();
+          if (!query) return fail(new Error('Provide bankName to disconnect.'));
+          const vault = await loadBankVault(opts.env);
+          const q = query.toLowerCase();
+          const exactMatches = vault.sessions.filter(
+            (s) => s.bankName.toLowerCase() === q || s.sessionId.toLowerCase() === q,
+          );
+          let matches = exactMatches;
+          if (matches.length === 0) {
+            matches = vault.sessions.filter((s) => s.bankName.toLowerCase().includes(q));
           }
-          const client = await EnableBankingClient.fromVaultOrEnv();
-          if (client) await client.deleteSession(target.sessionId).catch(() => undefined);
+          if (matches.length === 0) return ok(`No connected bank matching "${bankName}".`);
+          if (matches.length > 1) {
+            const options = matches.map((s) => `${s.bankName} [session ${s.sessionId}]`).join(', ');
+            return fail(
+              new Error(
+                `Ambiguous bankName "${bankName}" matched multiple connected sessions: ${options}. Specify the exact bank name or session ID.`,
+              ),
+            );
+          }
+          const target = matches[0]!;
+          const idx = vault.sessions.indexOf(target);
+          if (!confirm) {
+            return ok(
+              `PREVIEW: Revoke and remove ${target.bankName} (session ${target.sessionId.slice(0, 8)}…, ${target.accounts.length} account(s)). Pass confirm=true after user approval.`,
+            );
+          }
+          const client = await getClient();
+          let remoteNote = '';
+          if (client) {
+            try {
+              await client.deleteSession(target.sessionId);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              remoteNote = ` Warning: remote session revocation with Enable Banking failed (${msg}); the local session was still removed, so revoke access directly in your bank if needed.`;
+            }
+          }
           vault.sessions.splice(idx, 1);
-          await saveBankVault(vault);
-          return ok(`Disconnected ${target.bankName} and removed its session locally.`);
+          await saveBankVault(vault, opts.env);
+          return ok(`Disconnected ${target.bankName} and removed its session locally.${remoteNote}`);
         }
 
-        const vault = await loadBankVault();
-        const client = await EnableBankingClient.fromVaultOrEnv();
+        const vault = await loadBankVault(opts.env);
+        const client = await getClient();
         if (!client && !vault.sessions.length) {
           return ok(
             [
@@ -168,24 +202,36 @@ export function registerBankTools(server: McpServer): void {
     },
     async ({ account }) => {
       try {
-        const client = await EnableBankingClient.fromVaultOrEnv();
+        const client = await getClient();
         if (!client) return ok('Enable Banking is not configured yet. Run `dk-mcp ui`.');
-        const vault = await loadBankVault();
+        const vault = await loadBankVault(opts.env);
         const targets = account ? [resolveAccount(vault.sessions, account)] : allAccounts(vault.sessions);
         if (!targets.length) return ok('No bank accounts connected yet. Run `dk-mcp ui`.');
 
         const lines: string[] = [];
+        let okCount = 0;
+        let firstError: unknown;
         for (const { session, account: acc } of targets) {
-          const bals = await client.balances(acc.uid);
-          const summary = bals
-            .map((b) => {
-              const amt = Number(b.balance_amount?.amount ?? NaN);
-              const cur = b.balance_amount?.currency ?? acc.currency ?? 'DKK';
-              const formatted = formatMoney(amt, cur);
-              return `${b.balance_type ?? 'balance'}: ${formatted}`;
-            })
-            .join(' | ');
-          lines.push(`- ${session.bankName} — ${acc.name || 'Account'} ${maskIban(acc.iban)}: ${summary || '(no balances returned)'}`);
+          try {
+            const bals = await client.balances(acc.uid);
+            okCount++;
+            const summary = bals
+              .map((b) => {
+                const amt = Number(b.balance_amount?.amount ?? NaN);
+                const cur = b.balance_amount?.currency ?? acc.currency ?? 'DKK';
+                const formatted = formatMoney(amt, cur);
+                return `${b.balance_type ?? 'balance'}: ${formatted}`;
+              })
+              .join(' | ');
+            lines.push(`- ${session.bankName} — ${acc.name || 'Account'} ${maskIban(acc.iban)}: ${summary || '(no balances returned)'}`);
+          } catch (err) {
+            if (firstError === undefined) firstError = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            lines.push(`- ${session.bankName} — ${acc.name || 'Account'} ${maskIban(acc.iban)}: [ERROR] ${msg}`);
+          }
+        }
+        if (okCount === 0 && targets.length === 1 && firstError !== undefined) {
+          return fail(firstError);
         }
         return ok(['Live bank balances:', ...lines].join('\n'));
       } catch (e) {
@@ -211,18 +257,26 @@ export function registerBankTools(server: McpServer): void {
     },
     async ({ account, days, dateFrom, dateTo, query, limit }) => {
       try {
-        const client = await EnableBankingClient.fromVaultOrEnv();
+        const client = await getClient();
         if (!client) return ok('Enable Banking is not configured yet. Run `dk-mcp ui`.');
-        const vault = await loadBankVault();
+        const vault = await loadBankVault(opts.env);
         const target = resolveAccount(vault.sessions, account);
         const from = dateFrom ?? ymdDaysAgo(days);
-        const raw = await client.transactions(target.account.uid, { dateFrom: from, dateTo });
+        const { transactions: raw, truncated, pagesFetched } = await client.transactionsWithMeta(target.account.uid, {
+          dateFrom: from,
+          dateTo,
+        });
         let list = raw.map(normalizeTransaction);
         if (query) {
           const q = query.trim().toLowerCase();
           list = list.filter((t) => `${t.merchant} ${t.note} ${t.category}`.toLowerCase().includes(q));
         }
-        if (!list.length) return ok(`No transactions found for ${target.session.bankName} since ${from}${query ? ` matching "${query}"` : ''}.`);
+        const truncNote = truncated
+          ? `\nWarning: results were truncated after ${pagesFetched} pages (more transactions exist). Narrow the date range with dateFrom/dateTo for complete results.`
+          : '';
+        if (!list.length) {
+          return ok(`No transactions found for ${target.session.bankName} since ${from}${query ? ` matching "${query}"` : ''}.${truncNote}`);
+        }
         const shown = list.slice(0, limit);
         const lines = shown.map(
           (t) =>
@@ -232,6 +286,7 @@ export function registerBankTools(server: McpServer): void {
           [
             `${target.session.bankName} — ${target.account.name || 'Account'} ${maskIban(target.account.iban)} (${shown.length} of ${list.length} transactions since ${from}):`,
             ...lines,
+            ...(truncated ? [truncNote.trim()] : []),
           ].join('\n'),
         );
       } catch (e) {
@@ -254,30 +309,50 @@ export function registerBankTools(server: McpServer): void {
     },
     async ({ account, days }) => {
       try {
-        const client = await EnableBankingClient.fromVaultOrEnv();
+        const client = await getClient();
         if (!client) return ok('Enable Banking is not configured yet. Run `dk-mcp ui`.');
-        const vault = await loadBankVault();
+        const vault = await loadBankVault(opts.env);
         const target = resolveAccount(vault.sessions, account);
         const from = ymdDaysAgo(days);
-        const raw = await client.transactions(target.account.uid, { dateFrom: from });
+        const { transactions: raw, truncated, pagesFetched } = await client.transactionsWithMeta(target.account.uid, {
+          dateFrom: from,
+        });
         if (!raw.length) return ok(`No transactions found since ${from}.`);
         const s = summarizeSpending(raw);
         const cur = s.currency || target.account.currency || 'DKK';
         const lines = [
           `Spending summary for ${target.session.bankName} — ${target.account.name || 'Account'} (last ${days} days, ${raw.length} transactions):`,
           `Outflow: -${formatMoney(s.totalOutflow, cur)} | Inflow: +${formatMoney(s.totalInflow, cur)} | Net: ${s.net >= 0 ? '+' : '-'}${formatMoney(Math.abs(s.net), cur)}`,
+        ];
+        if (s.currencyWarning) {
+          lines.push(`Warning: ${s.currencyWarning}`);
+          lines.push('Totals by currency:');
+          for (const cCode of s.currencies) {
+            const ct = s.byCurrency[cCode]!;
+            lines.push(
+              `- ${cCode}: outflow -${formatMoney(ct.totalOutflow, cCode)} | inflow +${formatMoney(ct.totalInflow, cCode)} | net ${ct.net >= 0 ? '+' : '-'}${formatMoney(Math.abs(ct.net), cCode)} (${ct.count} tx)`,
+            );
+          }
+        }
+        lines.push(
           '',
           'By category:',
           ...s.byCategory.map((c) => `- ${c.category}: ${formatMoney(c.total, cur)} (${c.count} tx)`),
           '',
           'Top merchants:',
           ...s.topMerchants.slice(0, 8).map((m) => `- ${m.merchant}: ${formatMoney(m.total, cur)} (${m.count}x)`),
-        ];
+        );
         if (s.recurring.length) {
           lines.push(
             '',
             'Suspected recurring subscriptions:',
-            ...s.recurring.slice(0, 10).map((r) => `- ${r.merchant}: ~${formatMoney(r.avgAmount, cur)}/mo (seen in ${r.months} months)`),
+            ...s.recurring.slice(0, 10).map((r) => `- ${r.merchant}: ~${formatMoney(r.avgAmount, r.currency)}/mo (seen in ${r.months} months)`),
+          );
+        }
+        if (truncated) {
+          lines.push(
+            '',
+            `Warning: transaction history was truncated after ${pagesFetched} pages; totals may be incomplete. Try a shorter window.`,
           );
         }
         return ok(lines.join('\n'));

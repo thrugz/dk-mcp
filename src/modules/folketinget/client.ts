@@ -35,9 +35,16 @@ export class FolketingetClient {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Folketinget ODA answered HTTP ${res.status}`);
-    const data = (await res.json()) as { value?: FtCase[] };
-    return data.value ?? [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Folketinget ODA answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const value =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { value?: unknown }).value : undefined;
+    return Array.isArray(value)
+      ? value.filter((item): item is FtCase => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+      : [];
   }
 
   async searchPoliticians(name: string, limit = 10): Promise<FtActor[]> {
@@ -48,8 +55,15 @@ export class FolketingetClient {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Folketinget ODA answered HTTP ${res.status}`);
-    const data = (await res.json()) as { value?: FtActor[] };
-    return data.value ?? [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Folketinget ODA answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const value =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { value?: unknown }).value : undefined;
+    return Array.isArray(value)
+      ? value.filter((item): item is FtActor => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+      : [];
   }
 }

@@ -88,10 +88,16 @@ export class ElpriserClient {
     // 48 hours * 4 slots/hour = 192 slots max (+4 on fall-back DST)
     const url = `${ENDPOINT}?start=${encodeURIComponent(startDate)}&end=${encodeURIComponent(endDate)}&filter=${encodeURIComponent(filter)}&sort=TimeDK%20ASC&limit=250`;
     const res = await this.fetchImpl(url, withTimeoutInit({ headers: { accept: 'application/json' } }));
-    if (!res.ok) throw new Error(`Energi Data Service answered HTTP ${res.status}`);
-    const body = (await res.json()) as { records?: ApiRecord[] };
-    const records = aggregateHourly(area, body.records ?? []);
-    setBoundedCache(this.cache, key, { at: Date.now(), records }, 64);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Energi Data Service answered HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as { records?: unknown } | null;
+    const rawRecords = Array.isArray(body?.records) ? (body.records as ApiRecord[]) : [];
+    const records = aggregateHourly(area, rawRecords);
+    if (records.length > 0) {
+      setBoundedCache(this.cache, key, { at: Date.now(), records }, 64);
+    }
     return records;
   }
 
@@ -111,21 +117,31 @@ export class ElpriserClient {
     const startParam = startHour.slice(0, 16);
     const url = `${CO2_ENDPOINT}?start=${encodeURIComponent(startParam)}&filter=${filter}&sort=Minutes5DK%20ASC&limit=144`;
     const res = await this.fetchImpl(url, withTimeoutInit({ headers: { accept: 'application/json' } }));
-    if (!res.ok) throw new Error(`Energinet CO2EmisProg answered HTTP ${res.status}`);
-    const data = (await res.json()) as { records?: { Minutes5DK?: string; CO2Emission?: number }[] };
-    const buckets = new Map<string, { sum: number; count: number }>();
-    for (const r of data.records ?? []) {
-      if (!r.Minutes5DK || typeof r.CO2Emission !== 'number') continue;
-      const h = `${r.Minutes5DK.slice(0, 13)}:00:00`;
-      const b = buckets.get(h) ?? { sum: 0, count: 0 };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Energinet CO2EmisProg answered HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { records?: unknown } | null;
+    const rawRecords = Array.isArray(data?.records)
+      ? (data.records as { Minutes5DK?: string; Minutes5UTC?: string; CO2Emission?: number }[])
+      : [];
+    const buckets = new Map<string, { hourDk: string; hourUtc: string; sum: number; count: number }>();
+    for (const r of rawRecords) {
+      if (!r || typeof r !== 'object' || !r.Minutes5DK || typeof r.CO2Emission !== 'number' || !Number.isFinite(r.CO2Emission)) continue;
+      const hourDk = `${r.Minutes5DK.slice(0, 13)}:00:00`;
+      const hourUtc = r.Minutes5UTC ? `${r.Minutes5UTC.slice(0, 13)}:00:00` : '';
+      const bucketKey = hourUtc ? `${hourUtc}|${hourDk}` : hourDk;
+      const b = buckets.get(bucketKey) ?? { hourDk, hourUtc, sum: 0, count: 0 };
       b.sum += r.CO2Emission;
       b.count += 1;
-      buckets.set(h, b);
+      buckets.set(bucketKey, b);
     }
-    const hourly = Array.from(buckets.entries())
-      .map(([hourDk, b]) => ({ hourDk, gCo2: Math.round(b.sum / b.count) }))
-      .sort((a, b) => a.hourDk.localeCompare(b.hourDk));
-    setBoundedCache(this.co2Cache, key, { at: Date.now(), records: hourly }, 32);
+    const hourly = Array.from(buckets.values())
+      .sort((a, b) => (a.hourUtc && b.hourUtc ? a.hourUtc.localeCompare(b.hourUtc) : a.hourDk.localeCompare(b.hourDk)))
+      .map((b) => ({ hourDk: b.hourDk, gCo2: Math.round(b.sum / b.count) }));
+    if (hourly.length > 0) {
+      setBoundedCache(this.co2Cache, key, { at: Date.now(), records: hourly }, 32);
+    }
     return hourly;
   }
 }
@@ -138,20 +154,45 @@ export interface CheapestWindow {
   slots: HourlyPrice[];
 }
 
+function parseUtcHourMs(hourUtc: string): number {
+  if (!hourUtc) return Number.NaN;
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(hourUtc) ? hourUtc : `${hourUtc}Z`;
+  return Date.parse(normalized);
+}
+
+function isContiguousHour(prev: HourlyPrice, curr: HourlyPrice): boolean {
+  const t1 = parseUtcHourMs(prev.hourUtc);
+  const t2 = parseUtcHourMs(curr.hourUtc);
+  if (Number.isFinite(t1) && Number.isFinite(t2)) {
+    return t2 - t1 === 3_600_000;
+  }
+  return nextHourLabel(prev.hourDk) === curr.hourDk;
+}
+
 export function findCheapestWindow(prices: HourlyPrice[], hours: number, fromHourDk?: string): CheapestWindow | undefined {
   const filtered = fromHourDk ? prices.filter((p) => p.hourDk >= fromHourDk) : prices;
   if (filtered.length < hours || hours < 1) return undefined;
   let best: CheapestWindow | undefined;
+  let bestRawAvg = Number.POSITIVE_INFINITY;
   for (let i = 0; i <= filtered.length - hours; i++) {
     const slots = filtered.slice(i, i + hours);
-    const avg = slots.reduce((s, x) => s + x.dkkPerKwh, 0) / hours;
-    if (!best || avg < best.avgDkkPerKwh) {
+    let contiguous = true;
+    for (let j = 1; j < slots.length; j++) {
+      if (!isContiguousHour(slots[j - 1]!, slots[j]!)) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (!contiguous) continue;
+    const rawAvg = slots.reduce((s, x) => s + x.dkkPerKwh, 0) / hours;
+    if (!best || rawAvg < bestRawAvg) {
       const last = slots[slots.length - 1]!;
+      bestRawAvg = rawAvg;
       best = {
         startHourDk: slots[0]!.hourDk,
         endHourDk: nextHourLabel(last.hourDk),
         hours,
-        avgDkkPerKwh: Math.round(avg * 1000) / 1000,
+        avgDkkPerKwh: Math.round(rawAvg * 1000) / 1000,
         slots,
       };
     }

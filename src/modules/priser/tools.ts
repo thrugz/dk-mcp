@@ -72,7 +72,12 @@ export function registerPriserTools(
       description:
         'Search live Danish product prices in DKK across Prisjagt.dk (indexes 100+ Danish shops including Proshop, Komplett, Elgiganten, Power, CompuMail & Føniks), Komplett.dk (official UCP catalog), Elgiganten.dk, and Power.dk. Use priser_offers on any Prisjagt ID to see every shop price side-by-side, and use priser_mobil for smartphones to compare live Danish mobile-operator plan + minimum-total prices.',
       inputSchema: {
-        query: z.string().min(2).max(120).describe('Product search query, e.g. "rtx 5060 laptop", "airpods pro", "lego technic"'),
+        query: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Product search query, e.g. "rtx 5060 laptop", "airpods pro", "lego technic"'),
         sources: z
           .array(SOURCE_ENUM)
           .optional()
@@ -159,10 +164,15 @@ export function registerPriserTools(
         'Fetch all current Danish store offers for a product via Prisjagt.dk — compares prices (excl./incl. shipping) and stock status across Proshop, Komplett, Elgiganten, Power, CompuMail, Føniks, CDON and more.',
       inputSchema: {
         productId: z
-          .union([z.number().int().positive(), z.string().min(1)])
+          .union([z.number().int().positive(), z.string().trim().min(1).max(300)])
           .describe('Prisjagt product ID from priser_search (e.g. 14604268) or full prisjagt.dk product URL'),
         inStockOnly: z.boolean().optional().describe('Only show shops currently in stock'),
-        store: z.string().optional().describe('Optional store name filter, e.g. "Proshop", "Komplett", "Elgiganten"'),
+        store: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional store name filter, e.g. "Proshop", "Komplett", "Elgiganten"'),
         limit: z.number().int().min(1).max(40).default(20).describe('Max store offers to display (default 20)'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -223,7 +233,12 @@ export function registerPriserTools(
         'Fetch full product details, pricing, GTIN/model number, stock/Click & Collect availability, and description for a single product from Komplett.dk, Elgiganten.dk, Power.dk, or Prisjagt.dk.',
       inputSchema: {
         source: SOURCE_ENUM.describe('Source store: komplett, elgiganten, power, or prisjagt'),
-        id: z.string().min(1).max(120).describe('Product ID from priser_search (or Prisjagt URL when source="prisjagt")'),
+        id: z
+          .string()
+          .trim()
+          .min(1)
+          .max(300)
+          .describe('Product ID from priser_search (or Prisjagt URL when source="prisjagt")'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -285,12 +300,14 @@ export function registerPriserTools(
       inputSchema: {
         query: z
           .string()
+          .trim()
           .min(2)
-          .max(120)
+          .max(200)
           .describe('Smartphone model to compare, e.g. "iPhone Duo 256 GB", "iPhone 18 Pro", "Samsung Galaxy S26 Ultra", "Pixel 11 Pro"'),
         storage: z
           .string()
-          .max(20)
+          .trim()
+          .max(200)
           .optional()
           .describe('Optional storage filter, e.g. "128 GB", "256 GB", "512 GB", "1 TB" (also auto-detected from query)'),
         operators: z
@@ -324,9 +341,8 @@ export function registerPriserTools(
                     bestHit = h;
                   }
                 }
-                const target = bestHit ?? hits[0];
-                if (!target) return undefined;
-                const offersRes = await client.getPrisjagtOffers(target.id);
+                if (!bestHit) return undefined;
+                const offersRes = await client.getPrisjagtOffers(bestHit.id);
                 const cheapest = offersRes.offers.find((o) => o.inStock !== false) ?? offersRes.offers[0];
                 const price = cheapest?.priceInclShippingDkk ?? cheapest?.priceExclShippingDkk ?? offersRes.lowestPriceDkk;
                 if (price === undefined) return undefined;

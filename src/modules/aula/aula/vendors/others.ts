@@ -4,6 +4,7 @@
  * Casperjuel/aula-mcp and scaarup/aula.
  */
 
+import { redact } from '../../log.js';
 import type { Child } from '../family.js';
 import { htmlToText } from '../text.js';
 import { addDays, localDateTime } from '../time.js';
@@ -38,12 +39,19 @@ export const meebook: Vendor = {
     const data = vendorJson<unknown>('Meebook', res);
     if (!Array.isArray(data)) {
       const msg = (data as { message?: string; exceptionMessage?: string })?.exceptionMessage ?? (data as { message?: string })?.message;
-      return { items: [], warnings: [`Meebook: ${msg ?? 'unexpected answer'}${/f.rste gang|first time/i.test(msg ?? '') ? ' (open Meebook once from aula.dk in a browser to activate it)' : ''}`] };
+      return {
+        items: [],
+        warnings: [
+          redact(
+            `Meebook: ${msg ?? 'unexpected answer'}${/f.rste gang|first time/i.test(msg ?? '') ? ' (open Meebook once from aula.dk in a browser to activate it)' : ''}`,
+          ),
+        ],
+      };
     }
     for (const person of data as Array<{ name?: string; unilogin?: string; exceptionMessage?: string; weekPlan?: Array<{ date?: string; tasks?: Array<Record<string, unknown>> }> }>) {
       const child = kids.find((c) => c.userId?.toLowerCase() === person.unilogin?.toLowerCase());
       const label = child ? ctx.label(child) : (person.name ?? '?');
-      if (person.exceptionMessage) out.warnings.push(`Meebook (${label}): ${person.exceptionMessage}`);
+      if (person.exceptionMessage) out.warnings.push(redact(`Meebook (${label}): ${person.exceptionMessage}`));
       for (const day of person.weekPlan ?? []) {
         const date = meebookDate(day.date, ctx.monday);
         for (const t of day.tasks ?? []) {

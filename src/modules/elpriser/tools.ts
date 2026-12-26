@@ -2,19 +2,9 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { copenhagenYmd } from '../../core/format.js';
+import { currentCopenhagenHourDk } from '../../core/format.js';
 import { fail, ok } from '../../core/result.js';
 import { ElpriserClient, PriceArea, findCheapestWindow, formatHourShort, renderPrices } from './client.js';
-
-function currentCopenhagenHourDk(now: Date = new Date()): string {
-  const ymd = copenhagenYmd(now);
-  const hour = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Copenhagen',
-    hour: '2-digit',
-    hour12: false,
-  }).format(now);
-  return `${ymd}T${hour}:00:00`;
-}
 
 export function registerElpriserTools(server: McpServer, client: ElpriserClient = new ElpriserClient()): void {
   server.registerTool(

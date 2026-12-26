@@ -148,13 +148,22 @@ export class MedicinClient {
       url,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`Min.Medicin.dk answered HTTP ${res.status}`);
-    const body = (await res.json()) as { results?: { title?: string; url?: string }[] };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Min.Medicin.dk answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const rawResults =
+      raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray((raw as { results?: unknown }).results)
+        ? (raw as { results: unknown[] }).results
+        : [];
     const seen = new Set<string>();
     const out: MedicinHit[] = [];
 
-    for (const r of body.results ?? []) {
-      if (!r.title || !r.url) continue;
+    for (const item of rawResults) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const r = item as { title?: unknown; url?: unknown };
+      if (typeof r.title !== 'string' || typeof r.url !== 'string' || !r.title || !r.url) continue;
       const { title, kind } = decodeMedicinTitle(r.title);
       const idMatch = r.url.match(/\/Praeparater\/(\d+)/i);
       const id = idMatch?.[1] ?? r.url;
@@ -190,8 +199,14 @@ export class MedicinClient {
       { headers: { 'user-agent': UA, accept: 'text/html' } },
       { allowedHostPattern: MEDICIN_HOST_RE, label: 'Min.Medicin.dk' },
     );
-    if (res.status === 404) return undefined;
-    if (!res.ok) throw new Error(`Min.Medicin.dk answered HTTP ${res.status}`);
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Min.Medicin.dk answered HTTP ${res.status}`);
+    }
     const detail = parseMedicinDetailHtml(id, await res.text());
     setBoundedCache(this.cache, key, { at: Date.now(), value: detail }, 128);
     return detail;

@@ -1,9 +1,10 @@
 /**
- * Tools that change the user's DBA ads. Only registered when DBA_ENABLE_WRITE=1.
+ * Tools that change the user's DBA ads. Only registered when DBA_ENABLE_WRITE=1 or DK_ENABLE_WRITE=1.
  * Every tool previews first; it acts only when called again with confirm=true,
  * which the client must only do after the user approved that exact change.
  */
 
+import { lstat } from 'node:fs/promises';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
@@ -41,6 +42,7 @@ import {
   uploadImages,
   validateDraft,
 } from '../create.js';
+import { formatPrice } from '../format.js';
 import { DbaError, Http } from '../http.js';
 import { parseItemId } from '../item.js';
 import { fail, ok } from './result.js';
@@ -149,10 +151,12 @@ export function registerWriteTools(server: McpServer, http: Http): void {
       title: 'Draft a new DBA ad',
       description:
         'Create or update a private draft of a new ad on DBA Markedspladsen (not published, only the user sees it under My items, Kladde). ' +
-        'Leave out draft to start a new one; pass draft to change it. Uploads local images, saves, and returns DBA\'s own check, ' +
+        'Without confirm it validates inputs and resolves local image paths without uploading or creating anything on DBA. ' +
+        'Leave out draft to start a new one; pass draft to change it. With confirm=true it uploads local images, saves, and returns DBA\'s own check, ' +
         'the category\'s extra fields (brand, condition, size, ...) with their allowed values, and the draft as it would be published. ' +
         'Category: a value from dba_filters (deepest level, e.g. "2.93.3215.43" Bærbare computere). ' +
-        'Publishing is a separate step: dba_publish_ad.',
+        'Publishing is a separate step: dba_publish_ad. ' +
+        CONFIRM_NOTE,
       inputSchema: {
         draft: z.string().optional().describe('Draft id from an earlier dba_draft_ad call'),
         title: z.string().min(1).max(200).optional(),
@@ -170,15 +174,54 @@ export function registerWriteTools(server: McpServer, http: Http): void {
           .optional()
           .describe('Absolute paths of local image files or folders (all images in a folder, by name), in display order; replaces the draft\'s images (pass [] to clear)'),
         postalcode: z.string().regex(/^\d{4}$/).optional().describe('Where you sell from; default is your profile\'s'),
+        confirm: z.boolean().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ draft, images, ...input }) => {
+    async ({ draft, images, confirm, ...input }) => {
       try {
+        const draftId = draft ? parseItemId(draft) : undefined;
+        const previewData = applyDraft({}, input);
         const expandedImages = images !== undefined ? (images.length > 0 ? await expandImagePaths(images) : []) : undefined;
+
+        if (!confirm) {
+          const imageLines: string[] = [];
+          if (expandedImages === undefined) {
+            imageLines.push('Images: (unchanged / none specified)');
+          } else if (expandedImages.length === 0) {
+            imageLines.push('Images: 0 (will clear existing images)');
+          } else {
+            imageLines.push(`Images to upload (${expandedImages.length}):`);
+            for (const p of expandedImages) {
+              const s = await lstat(p);
+              imageLines.push(`- ${p} (${s.size} bytes)`);
+            }
+          }
+          const priceLine =
+            previewData.trade_type === 'GIVEAWAY'
+              ? 'Price: give away (gives væk)'
+              : previewData.price?.price_amount !== undefined
+                ? `Price: ${formatPrice(previewData.price.price_amount)}`
+                : 'Price: (not set)';
+          return ok(
+            [
+              `PREVIEW, nothing uploaded or saved on DBA. This will ${draftId ? `update draft ${draftId}` : 'create a new private draft'}:`,
+              `Title: ${previewData.title ?? '(not set)'}`,
+              priceLine,
+              `Category: ${input.category ?? previewData.category ?? '(not set)'}`,
+              previewData.address?.postalcode ? `Postal code: ${previewData.address.postalcode}` : undefined,
+              ...imageLines,
+              '',
+              CONFIRM_NOTE,
+            ]
+              .filter((x) => x !== undefined)
+              .join('\n'),
+          );
+        }
+
         let id: string;
-        if (draft) {
-          id = parseItemId(draft);
+        if (draftId) {
+          id = draftId;
           const ad = await getMyAd(http, id);
           if (ad.state.type !== 'DRAFT') throw new DbaError(`Ad ${id} is not a draft (it is ${ad.state.label}). Use dba_edit_ad for published ads.`);
         } else {
@@ -194,7 +237,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         const fields = await formFields(http, id);
         return ok(
           [
-            draft ? `Draft ${id} updated.` : `New draft ${id} created (private).`,
+            draftId ? `Draft ${id} updated.` : `New draft ${id} created (private).`,
             '',
             renderDraft(id, item.data, fields),
             '',

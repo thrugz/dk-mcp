@@ -13,12 +13,24 @@ export function registerHavneTools(server: McpServer, client: HavneClient = new 
       description:
         'Search 390+ Danish guest harbours and marinas by name, region (Nordjylland, Midtjylland, Sydjylland og Fyn, Hovedstaden, Sjælland, Bornholm, Småøerne), minimum water depth in meters, or facility (e.g. "sauna", "bad", "el", "diesel", "slæbested", "wi-fi", "legeplads").',
       inputSchema: {
-        query: z.string().optional().describe('Harbour name, island, or town — e.g. "Ærøskøbing", "Skagen", "Christianshavn", "Samsø"'),
+        query: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Harbour name, island, or town — e.g. "Ærøskøbing", "Skagen", "Christianshavn", "Samsø"'),
         region: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe('Optional Danish region: Nordjylland, Midtjylland, Sydjylland og Fyn, Hovedstaden, Sjælland, Bornholm, Småøerne'),
-        facility: z.string().optional().describe('Optional facility filter, e.g. "sauna", "bad", "el", "diesel", "slæbested", "vask"'),
+        facility: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional facility filter, e.g. "sauna", "bad", "el", "diesel", "slæbested", "vask"'),
         minDepthM: z.number().min(0).max(20).optional().describe('Minimum harbour depth in meters, e.g. 2.0'),
         limit: z.number().int().min(1).max(30).default(12),
       },
@@ -52,7 +64,12 @@ export function registerHavneTools(server: McpServer, client: HavneClient = new 
       title: 'Get full details for a Danish harbour or marina',
       description: 'Get depth, coordinates, region, complete facility list, and Havneguide.dk link for a Danish guest harbour by name or ID.',
       inputSchema: {
-        harbour: z.string().min(2).describe('Harbour name or ID from havne_search, e.g. "Marstal Havn" or "2334"'),
+        harbour: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Harbour name or ID from havne_search, e.g. "Marstal Havn" or "2334"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

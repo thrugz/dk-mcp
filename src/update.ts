@@ -47,8 +47,55 @@ export function resolveInstallDir(env: NodeJS.ProcessEnv = process.env): string 
   return pkgRoot;
 }
 
-async function runCmd(cmd: string, args: string[], cwd: string): Promise<string> {
-  const { stdout } = await execFileAsync(cmd, args, { cwd, timeout: 120_000 });
+export interface NpmInvocation {
+  cmd: string;
+  args: string[];
+  shell: boolean;
+}
+
+/**
+ * Resolve a safe npm command invocation across platforms.
+ * On Windows Node 22+, `execFile('npm.cmd', ...)` without `shell: true` throws EINVAL,
+ * so prefer invoking npm's JS entrypoint via `process.execPath` when available, with a
+ * `shell: true` fallback for custom layouts (only called with fixed static arguments).
+ */
+export function resolveNpmCommand(
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+  fileExists: (p: string) => boolean = existsSync,
+): NpmInvocation {
+  if (platform !== 'win32') {
+    return { cmd: 'npm', args, shell: false };
+  }
+  const npmExecPath = env.npm_execpath?.trim();
+  if (npmExecPath && /\.[cm]?js$/i.test(npmExecPath) && fileExists(npmExecPath)) {
+    return { cmd: execPath, args: [npmExecPath, ...args], shell: false };
+  }
+  const bundledNpmCli = join(dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (fileExists(bundledNpmCli)) {
+    return { cmd: execPath, args: [bundledNpmCli, ...args], shell: false };
+  }
+  return { cmd: 'npm.cmd', args, shell: true };
+}
+
+/** Validate a git branch name before passing it to git fetch/pull (blocks option injection). */
+export function validateUpdateBranch(rawBranch: string, installDir?: string): string {
+  const branch = rawBranch.trim();
+  if (!branch || branch === 'HEAD') {
+    throw new Error(
+      `Detached HEAD detected${installDir ? ` in ${installDir}` : ''}. Check out a branch (e.g. \`git checkout main\`) before running \`dk-mcp update\`.`,
+    );
+  }
+  if (branch.startsWith('-') || /[\s\0]/.test(branch)) {
+    throw new Error(`Refusing unsafe git branch name "${branch}".`);
+  }
+  return branch;
+}
+
+async function runCmd(cmd: string, args: string[], cwd: string, shell = false): Promise<string> {
+  const { stdout } = await execFileAsync(cmd, args, { cwd, timeout: 120_000, shell });
   return stdout.trim();
 }
 
@@ -121,13 +168,8 @@ export async function runUpdate(opts: RunUpdateOptions = {}): Promise<UpdateChec
   }
 
   const rawBranch = (await runCmd('git', ['rev-parse', '--abbrev-ref', 'HEAD'], installDir)).trim();
-  if (!rawBranch || rawBranch === 'HEAD') {
-    throw new Error(
-      `Detached HEAD detected in ${installDir}. Check out a branch (e.g. \`git checkout main\`) before running \`dk-mcp update\`.`,
-    );
-  }
-  const branch = rawBranch;
-  await runCmd('git', ['fetch', '--quiet', 'origin', branch], installDir);
+  const branch = validateUpdateBranch(rawBranch, installDir);
+  await runCmd('git', ['fetch', '--quiet', 'origin', '--', branch], installDir);
   const currentCommit = await runCmd('git', ['rev-parse', '--short', 'HEAD'], installDir);
   const remoteCommit = await runCmd('git', ['rev-parse', '--short', `origin/${branch}`], installDir);
   const behindRaw = await runCmd('git', ['rev-list', '--count', `HEAD..origin/${branch}`], installDir);
@@ -173,13 +215,18 @@ export async function runUpdate(opts: RunUpdateOptions = {}): Promise<UpdateChec
   }
 
   log(`Updating DK-MCP in ${installDir} (${currentCommit} -> ${remoteCommit}, ${commitsBehind} commit(s))...`);
-  await runCmd('git', ['pull', '--ff-only', 'origin', branch], installDir);
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  await runCmd('git', ['pull', '--ff-only', 'origin', '--', branch], installDir);
   log('Installing dependencies...');
   const hasLockfile = existsSync(join(installDir, 'package-lock.json'));
-  await runCmd(npmBin, [hasLockfile ? 'ci' : 'install', '--no-fund', '--no-audit'], installDir);
+  const installInv = resolveNpmCommand(
+    [hasLockfile ? 'ci' : 'install', '--ignore-scripts', '--no-fund', '--no-audit'],
+    process.platform,
+    env,
+  );
+  await runCmd(installInv.cmd, installInv.args, installDir, installInv.shell);
   log('Building...');
-  await runCmd(npmBin, ['run', 'build'], installDir);
+  const buildInv = resolveNpmCommand(['run', 'build'], process.platform, env);
+  await runCmd(buildInv.cmd, buildInv.args, installDir, buildInv.shell);
   const newCommit = await runCmd('git', ['rev-parse', '--short', 'HEAD'], installDir);
   const message = `DK-MCP updated successfully (${currentCommit} -> ${newCommit}). Restart your MCP client if it is currently running.`;
   log(message);

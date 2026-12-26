@@ -13,13 +13,23 @@ export function registerArterTools(server: McpServer, client: ArterClient = new 
       description:
         'Search 1.2M+ official Danish biodiversity observations from Arter.dk and Danmarks Svampeatlas (via GBIF). Accepts Danish common names (e.g. "kantarel", "karljohan", "havørn", "ulv", "ramsløg", "odder") or Latin names, plus optional Danish place/radius, kingdom, or year.',
       inputSchema: {
-        species: z.string().optional().describe('Danish or scientific species name, e.g. "kantarel", "havørn", "ramsløg", "Boletus edulis"'),
+        species: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Danish or scientific species name, e.g. "kantarel", "havørn", "ramsløg", "Boletus edulis"'),
         source: z
           .enum(['all', 'arter', 'svampe'])
           .default('all')
           .describe('Dataset filter: all (Arter.dk + Svampeatlas), arter (Arter.dk), or svampe (Danmarks Svampeatlas)'),
         kingdom: z.enum(['Fungi', 'Animalia', 'Plantae']).optional().describe('Optional kingdom filter (e.g. Fungi for mushrooms)'),
-        place: z.string().optional().describe('Optional Danish place or forest, e.g. "Gribskov", "Silkeborg", "Rold Skov", "Bornholm"'),
+        place: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional Danish place or forest, e.g. "Gribskov", "Silkeborg", "Rold Skov", "Bornholm"'),
         radiusKm: z.number().min(2).max(100).default(25).describe('Radius in km around `place` (default 25)'),
         year: z.number().int().min(1990).max(2030).optional().describe('Optional observation year'),
         limit: z.number().int().min(1).max(25).default(10),
@@ -64,7 +74,12 @@ export function registerArterTools(server: McpServer, client: ArterClient = new 
       description:
         'Look up a species by Danish or Latin name to get taxonomy (kingdom, family, scientific name) and total registered observations in Denmark via GBIF / Arter.dk.',
       inputSchema: {
-        query: z.string().min(2).describe('Danish or scientific name, e.g. "kantarel", "havørn", "Cantharellus cibarius"'),
+        query: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Danish or scientific name, e.g. "kantarel", "havørn", "Cantharellus cibarius"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

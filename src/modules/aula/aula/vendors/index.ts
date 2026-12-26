@@ -4,6 +4,7 @@
  * still answer.
  */
 
+import { redact } from '../../log.js';
 import { easyiqLegacy, easyiqLektier, easyiqSkoleportal } from './easyiq.js';
 import { huskelisten, meebook, muTasks, muWeeklyLetter } from './others.js';
 import type { Vendor, VendorContext, VendorResult } from './types.js';
@@ -42,9 +43,9 @@ export async function fetchAll(ctx: VendorContext, only?: string[]): Promise<Ven
     const name = enabled[i]!.vendor.name;
     if (r.status === 'fulfilled') {
       items.push(...r.value.items);
-      warnings.push(...r.value.warnings);
+      warnings.push(...r.value.warnings.map(redact));
     } else {
-      warnings.push(`${name}: ${(r.reason as Error).message}`);
+      warnings.push(redact(`${name}: ${(r.reason as Error).message}`));
     }
   }
   return { items, warnings, sources: enabled.map((e) => e.vendor.name) };

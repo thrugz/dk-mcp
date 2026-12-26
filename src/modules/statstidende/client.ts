@@ -61,37 +61,61 @@ export class StatstidendeClient {
       `${STATSTIDENDE_BASE}${path}`,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`Statstidende answered HTTP ${res.status}`);
-    const data = (await res.json()) as T;
-    setBoundedCache(this.cache, path, { at: Date.now(), value: data }, 32);
-    return data;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Statstidende answered HTTP ${res.status}`);
+    }
+    const data: unknown = await res.json();
+    if (data !== null && typeof data === 'object') {
+      setBoundedCache(this.cache, path, { at: Date.now(), value: data }, 32);
+    }
+    return data as T;
   }
 
   async getSections(): Promise<StatstidendeSection[]> {
-    const raw = await this.fetchJson<RawSection[]>('/api/section');
+    const raw = await this.fetchJson<unknown>('/api/section');
     return (Array.isArray(raw) ? raw : [])
-      .filter((s) => typeof s.id === 'number' && typeof s.name === 'string')
+      .filter(
+        (s): s is RawSection =>
+          Boolean(s) && typeof s === 'object' && !Array.isArray(s) && typeof (s as RawSection).id === 'number' && typeof (s as RawSection).name === 'string',
+      )
       .map((s) => ({
         id: s.id!,
         name: s.name!,
-        messageTypes: (s.messageTypes ?? [])
-          .filter((m) => !m.isDisabled && typeof m.id === 'number' && typeof m.name === 'string')
-          .map((m) => ({ id: m.id!, name: m.name!, publicKey: m.publicKey })),
+        messageTypes: (Array.isArray(s.messageTypes) ? s.messageTypes : [])
+          .filter(
+            (m): m is { id: number; name: string; publicKey?: string; isDisabled?: boolean } =>
+              Boolean(m) &&
+              typeof m === 'object' &&
+              !Array.isArray(m) &&
+              !m.isDisabled &&
+              typeof m.id === 'number' &&
+              typeof m.name === 'string',
+          )
+          .map((m) => ({ id: m.id, name: m.name, publicKey: m.publicKey })),
       }));
   }
 
   async getLatestEdition(): Promise<StatstidendeEdition> {
-    const [pub, sections] = await Promise.all([
-      this.fetchJson<RawLatestPublication>('/api/Publication/GetLatestPublication'),
+    const [pubRaw, sections] = await Promise.all([
+      this.fetchJson<unknown>('/api/Publication/GetLatestPublication'),
       this.getSections(),
     ]);
 
+    const pub =
+      pubRaw && typeof pubRaw === 'object' && !Array.isArray(pubRaw)
+        ? (pubRaw as RawLatestPublication)
+        : {};
     const nameById = new Map(sections.map((s) => [s.id, s.name]));
-    const date = (pub.date ?? '').slice(0, 10) || 'ukendt dato';
+    const date = (typeof pub.date === 'string' ? pub.date.slice(0, 10) : '') || 'ukendt dato';
     const sectionRows: StatstidendeEdition['sections'] = [];
     let totalNotices = 0;
 
-    for (const [k, v] of Object.entries(pub.sectionCounts ?? {})) {
+    const sectionCounts =
+      pub.sectionCounts && typeof pub.sectionCounts === 'object' && !Array.isArray(pub.sectionCounts)
+        ? pub.sectionCounts
+        : {};
+    for (const [k, v] of Object.entries(sectionCounts)) {
       if (k === '$id') continue;
       const sectionId = Number(k);
       const count = typeof v === 'number' ? v : Number(v);
@@ -106,19 +130,29 @@ export class StatstidendeClient {
     }
     sectionRows.sort((a, b) => b.count - a.count);
 
-    const topMessageTypes = (pub.topMessageTypeCounts ?? [])
-      .filter((m) => m.name && typeof m.count === 'number')
+    const rawTop = Array.isArray(pub.topMessageTypeCounts) ? pub.topMessageTypeCounts : [];
+    const topMessageTypes = rawTop
+      .filter(
+        (m): m is { name: string; count: number; sectionId?: number } =>
+          Boolean(m) &&
+          typeof m === 'object' &&
+          !Array.isArray(m) &&
+          typeof m.name === 'string' &&
+          Boolean(m.name) &&
+          typeof m.count === 'number' &&
+          Number.isFinite(m.count),
+      )
       .slice(0, 10)
       .map((m) => ({
-        name: m.name!,
-        count: m.count!,
-        sectionName: m.sectionId !== undefined ? nameById.get(m.sectionId) : undefined,
+        name: m.name,
+        count: m.count,
+        sectionName: typeof m.sectionId === 'number' ? nameById.get(m.sectionId) : undefined,
       }));
 
     return {
       date,
-      number: pub.number ?? 0,
-      fileId: pub.fileId,
+      number: typeof pub.number === 'number' && Number.isFinite(pub.number) ? pub.number : 0,
+      fileId: typeof pub.fileId === 'string' ? pub.fileId : undefined,
       totalNotices,
       sections: sectionRows,
       topMessageTypes,

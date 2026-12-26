@@ -19,7 +19,9 @@ export function registerEnergiTools(server: McpServer, client: EnergiClient = ne
       inputSchema: {
         dsoOrCity: z
           .string()
+          .trim()
           .min(2)
+          .max(200)
           .default('Radius')
           .describe('Danish netselskab or city/region — e.g. "Radius", "København", "N1", "Cerius", "TREFOR", "Aarhus", "Fyn", "Bornholm"'),
       },
@@ -60,8 +62,13 @@ export function registerEnergiTools(server: McpServer, client: EnergiClient = ne
       description:
         'Search and compare official Forsyningstilsynet district heating (fjernvarme) prices across ~380 Danish utilities — kr./MWh incl. VAT, annual standard apartment cost (75 m²), annual single-family house cost (130 m²), and 1-year / 3-year price changes. Great for Boligtjek.',
       inputSchema: {
-        query: z.string().optional().describe('Utility name or town — e.g. "HOFOR", "Aarhus", "Odense", "Albertslund", "Frederiksberg"'),
-        postcode: z.string().optional().describe('Optional 4-digit Danish postcode, e.g. "2620"'),
+        query: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Utility name or town — e.g. "HOFOR", "Aarhus", "Odense", "Albertslund", "Frederiksberg"'),
+        postcode: z.string().trim().max(200).optional().describe('Optional 4-digit Danish postcode, e.g. "2620"'),
         sort: z
           .enum(['match', 'cheapest', 'most_expensive'])
           .default('match')

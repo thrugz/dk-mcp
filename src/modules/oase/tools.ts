@@ -8,14 +8,15 @@
  *   - Write tools strictly gated behind DK_ENABLE_WRITE / OASE_ENABLE_WRITE with preview/confirm
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { chmod, mkdir, open, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { fail, ok } from '../../core/result.js';
+import { ValidatedAttachment, validateAttachments } from './attachments.js';
 import { ChatMessage, MediaAttachment, OaseClient, OasePost } from './client.js';
-import { loadOaseVault } from './store.js';
+import { loadOaseVault, oaseConfigDir } from './store.js';
 
 const INLINE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024;
@@ -34,6 +35,14 @@ function formatMediaTags(media: MediaAttachment[]): string {
       .map((a) => `[attachment ${a.index}: ${a.mime ?? a.kind ?? 'file'}${a.name ? ` "${a.name}"` : ''}]`)
       .join(' ')
   );
+}
+
+function formatAttachmentPreview(validated: ValidatedAttachment[]): string {
+  if (!validated.length) return '';
+  const lines = validated.map(
+    (a) => `- ${a.realPath} (${a.size} bytes${a.name ? `, as "${a.name}"` : ''})`,
+  );
+  return `\nAttachments (${validated.length}):\n${lines.join('\n')}`;
 }
 
 function formatMessageLine(m: ChatMessage): string {
@@ -84,9 +93,15 @@ export function registerOaseTools(
   let cached: Promise<OaseClient> | undefined;
   const getClient = (): Promise<OaseClient> => {
     if (!cached) {
-      cached = opts.clientFactory
-        ? opts.clientFactory()
-        : loadOaseVault(opts.env).then((cfg) => new OaseClient(cfg, { env: opts.env }));
+      const next = (
+        opts.clientFactory
+          ? opts.clientFactory()
+          : loadOaseVault(opts.env).then((cfg) => new OaseClient(cfg, { env: opts.env }))
+      ).catch((err) => {
+        if (cached === next) cached = undefined;
+        throw err;
+      });
+      cached = next;
     }
     return cached;
   };
@@ -191,10 +206,26 @@ export function registerOaseTools(
         const c = await getClient();
         const target = c.resolveTargetOase(oaseId);
         const fetched = await c.fetchMedia(target, messageId, mediaIndex);
-        const mediaDir = join(tmpdir(), 'dk-mcp-oase', 'media');
+        const baseDir = oaseConfigDir(opts.env);
+        const mediaDir = join(baseDir, 'media');
         await mkdir(mediaDir, { recursive: true, mode: 0o700 });
+        await chmod(baseDir, 0o700).catch(() => undefined);
+        await chmod(mediaDir, 0o700);
         const filePath = join(mediaDir, safeMediaFilename(messageId, mediaIndex, fetched.name, fetched.mime));
-        await writeFile(filePath, fetched.data, { mode: 0o600 });
+        const tmpPath = `${filePath}.${randomBytes(6).toString('hex')}.tmp`;
+        const fh = await open(tmpPath, 'wx', 0o600);
+        try {
+          await fh.writeFile(fetched.data);
+          await fh.sync();
+        } finally {
+          await fh.close();
+        }
+        try {
+          await rename(tmpPath, filePath);
+        } catch (err) {
+          await rm(tmpPath, { force: true }).catch(() => undefined);
+          throw err;
+        }
 
         const info = [
           `Decrypted Oase attachment (${fetched.mime ?? 'unknown mime'}, ${fetched.data.length} bytes${fetched.encrypted ? ', AES-256-GCM decrypted' : ''})`,
@@ -267,9 +298,10 @@ export function registerOaseTools(
       try {
         const c = await getClient();
         const target = c.resolveTargetOase(oaseId);
+        const validated = await validateAttachments(attachments ?? [], opts.env);
         if (!confirm) {
           return ok(
-            `PREVIEW: Send encrypted message to Oase [${target}]${threadId ? ` (thread ${threadId})` : ''}${attachments?.length ? ` with ${attachments.length} attachment(s)` : ''}:\n\n${message}\n\nPass confirm=true only after user approval.`,
+            `PREVIEW: Send encrypted message to Oase [${target}]${threadId ? ` (thread ${threadId})` : ''}${validated.length ? ` with ${validated.length} attachment(s)` : ''}:${formatAttachmentPreview(validated)}\n\n${message}\n\nPass confirm=true only after user approval.`,
           );
         }
         const id = await c.sendMessage(target, message, threadId, attachments ?? []);
@@ -299,9 +331,10 @@ export function registerOaseTools(
       try {
         const c = await getClient();
         const target = c.resolveTargetOase(oaseId);
+        const validated = await validateAttachments(attachments ?? [], opts.env);
         if (!confirm) {
           return ok(
-            `PREVIEW: Publish encrypted feed post to Oase [${target}]${title ? ` with title "${title}"` : ''}${attachments?.length ? ` with ${attachments.length} attachment(s)` : ''}:\n\n${body}\n\nPass confirm=true only after user approval.`,
+            `PREVIEW: Publish encrypted feed post to Oase [${target}]${title ? ` with title "${title}"` : ''}${validated.length ? ` with ${validated.length} attachment(s)` : ''}:${formatAttachmentPreview(validated)}\n\n${body}\n\nPass confirm=true only after user approval.`,
           );
         }
         const id = await c.sendPost(target, body, title ?? '', attachments ?? []);

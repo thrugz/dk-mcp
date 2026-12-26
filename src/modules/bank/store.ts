@@ -6,7 +6,7 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const SERVICE = 'dk-mcp';
 const ACCOUNT = 'bank-key';
+const KEYCHAIN_TIMEOUT_MS = 10_000;
 
 export interface BankAccountRef {
   uid: string;
@@ -40,16 +41,17 @@ export interface BankVaultData {
   sessions: BankSessionRecord[];
 }
 
-export function dkConfigDir(): string {
-  return process.env.DK_MCP_DIR || join(homedir(), '.config', 'dk-mcp');
+export function dkConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.HOME || homedir();
+  return env.DK_MCP_DIR || join(home, '.config', 'dk-mcp');
 }
 
-function vaultPath(): string {
-  return join(dkConfigDir(), 'bank.enc');
+function vaultPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(dkConfigDir(env), 'bank.enc');
 }
 
-function keyFilePath(): string {
-  return join(dkConfigDir(), 'bank.key');
+function keyFilePath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(dkConfigDir(env), 'bank.key');
 }
 
 async function readIfExists(p: string): Promise<Buffer | undefined> {
@@ -61,8 +63,13 @@ async function readIfExists(p: string): Promise<Buffer | undefined> {
   }
 }
 
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700).catch(() => undefined);
+}
+
 async function writeAtomic(p: string, data: string | Buffer): Promise<void> {
-  await mkdir(dirname(p), { recursive: true, mode: 0o700 });
+  await ensurePrivateDir(dirname(p));
   const tmp = `${p}.${randomBytes(6).toString('hex')}.tmp`;
   const fh = await open(tmp, 'wx', 0o600);
   try {
@@ -79,13 +86,43 @@ async function writeAtomic(p: string, data: string | Buffer): Promise<void> {
   }
 }
 
+async function createOrReadKeyFile(keyPath: string): Promise<Buffer> {
+  await ensurePrivateDir(dirname(keyPath));
+  const key = randomBytes(32);
+  try {
+    const fh = await open(keyPath, 'wx', 0o600);
+    try {
+      await fh.writeFile(key.toString('hex'), 'utf8');
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    return key;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const existing = (await readFile(keyPath, 'utf8')).trim();
+        if (/^[0-9a-f]{64}$/i.test(existing)) return Buffer.from(existing, 'hex');
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Existing bank key file at ${keyPath} is invalid or corrupt.`);
+    }
+    throw err;
+  }
+}
+
 async function keychainRead(): Promise<Buffer | undefined> {
   try {
-    const { stdout } = await run('/usr/bin/security', ['find-generic-password', '-s', SERVICE, '-a', ACCOUNT, '-w']);
+    const { stdout } = await run(
+      '/usr/bin/security',
+      ['find-generic-password', '-s', SERVICE, '-a', ACCOUNT, '-w'],
+      { timeout: KEYCHAIN_TIMEOUT_MS },
+    );
     const hex = stdout.trim();
     return /^[0-9a-f]{64}$/i.test(hex) ? Buffer.from(hex, 'hex') : undefined;
   } catch (e) {
-    const err = e as { code?: number; stderr?: string };
+    const err = e as { code?: number; stderr?: string; killed?: boolean };
+    if (err.killed) throw new Error(`Keychain read timed out after ${KEYCHAIN_TIMEOUT_MS}ms.`);
     if (err.code === 44 || /could not be found/i.test(err.stderr ?? '')) return undefined;
     throw new Error(`Keychain read failed: ${(err.stderr ?? String(e)).trim()}`);
   }
@@ -96,11 +133,27 @@ async function keychainWrite(key: Buffer): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn('/usr/bin/security', ['-i'], { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      reject(new Error(`Keychain write timed out after ${KEYCHAIN_TIMEOUT_MS}ms.`));
+    }, KEYCHAIN_TIMEOUT_MS);
+    timer.unref();
     child.stderr.on('data', (d: Buffer) => {
       stderr += d.toString();
     });
-    child.on('error', reject);
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       if (code === 0 && !/error|fail/i.test(stderr)) resolve();
       else reject(new Error(`Keychain write failed: ${stderr.trim() || `exit ${code}`}`));
     });
@@ -108,13 +161,13 @@ async function keychainWrite(key: Buffer): Promise<void> {
   });
 }
 
-async function resolveKey(create: boolean): Promise<Buffer | undefined> {
-  const envKey = process.env.DK_BANK_KEY?.trim();
+async function resolveKey(create: boolean, env: NodeJS.ProcessEnv = process.env): Promise<Buffer | undefined> {
+  const envKey = env.DK_BANK_KEY?.trim();
   if (envKey) {
     if (!/^[0-9a-f]{64}$/i.test(envKey)) throw new Error('DK_BANK_KEY must be 64 hex characters.');
     return Buffer.from(envKey, 'hex');
   }
-  if (process.platform === 'darwin' && process.env.DK_MCP_NO_KEYCHAIN !== '1') {
+  if (process.platform === 'darwin' && env.DK_MCP_NO_KEYCHAIN !== '1') {
     const existing = await keychainRead();
     if (existing) return existing;
     if (!create) return undefined;
@@ -122,12 +175,11 @@ async function resolveKey(create: boolean): Promise<Buffer | undefined> {
     await keychainWrite(key);
     return key;
   }
-  const fromFile = (await readIfExists(keyFilePath()))?.toString('utf8').trim();
+  const keyPath = keyFilePath(env);
+  const fromFile = (await readIfExists(keyPath))?.toString('utf8').trim();
   if (fromFile && /^[0-9a-f]{64}$/i.test(fromFile)) return Buffer.from(fromFile, 'hex');
   if (!create) return undefined;
-  const key = randomBytes(32);
-  await writeAtomic(keyFilePath(), key.toString('hex'));
-  return key;
+  return createOrReadKeyFile(keyPath);
 }
 
 export function sealBank(key: Buffer, plaintext: Buffer): Buffer {
@@ -144,21 +196,21 @@ export function openBank(key: Buffer, sealed: Buffer): Buffer {
   return Buffer.concat([d.update(sealed.subarray(12, sealed.length - 16)), d.final()]);
 }
 
-export async function loadBankVault(): Promise<BankVaultData> {
-  const sealed = await readIfExists(vaultPath());
+export async function loadBankVault(env: NodeJS.ProcessEnv = process.env): Promise<BankVaultData> {
+  const sealed = await readIfExists(vaultPath(env));
   if (!sealed) return { v: 1, sessions: [] };
-  const key = await resolveKey(false);
+  const key = await resolveKey(false, env);
   if (!key) throw new Error('Found encrypted bank vault but its encryption key is missing.');
   const raw = JSON.parse(openBank(key, sealed).toString('utf8')) as BankVaultData;
   return { ...raw, v: 1, sessions: Array.isArray(raw.sessions) ? raw.sessions : [] };
 }
 
-export async function saveBankVault(data: BankVaultData): Promise<void> {
-  const key = await resolveKey(true);
+export async function saveBankVault(data: BankVaultData, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const key = await resolveKey(true, env);
   if (!key) throw new Error('No encryption key available for bank vault.');
-  await writeAtomic(vaultPath(), sealBank(key, Buffer.from(JSON.stringify({ ...data, v: 1 }), 'utf8')));
+  await writeAtomic(vaultPath(env), sealBank(key, Buffer.from(JSON.stringify({ ...data, v: 1 }), 'utf8')));
 }
 
-export async function deleteBankVault(): Promise<void> {
-  await rm(vaultPath(), { force: true });
+export async function deleteBankVault(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await rm(vaultPath(env), { force: true });
 }

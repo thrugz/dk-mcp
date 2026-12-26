@@ -134,15 +134,23 @@ export function parseUcpMcpPayload(rawText: string): Record<string, unknown> {
     if (!dataLine) throw new Error('Komplett UCP returned an unreadable response.');
     envelope = JSON.parse(dataLine.replace(/^data:\s*/, ''));
   }
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    throw new Error('Komplett UCP returned an invalid response.');
+  }
   const obj = envelope as {
     error?: { message?: string };
     result?: { isError?: boolean; content?: { type?: string; text?: string }[] };
   };
   if (obj.error?.message) throw new Error(`Komplett UCP error: ${obj.error.message}`);
-  const text = obj.result?.content?.find((c) => c.type === 'text' && typeof c.text === 'string')?.text;
+  const content = Array.isArray(obj.result?.content) ? obj.result.content : [];
+  const text = content.find((c) => c && typeof c === 'object' && c.type === 'text' && typeof c.text === 'string')?.text;
   if (!text) throw new Error('Komplett UCP returned empty content.');
   if (obj.result?.isError) throw new Error(`Komplett UCP tool error: ${text.slice(0, 200)}`);
-  return JSON.parse(text) as Record<string, unknown>;
+  const parsed = JSON.parse(text) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Komplett UCP returned an invalid JSON payload.');
+  }
+  return parsed as Record<string, unknown>;
 }
 
 /** Decode `validUntil=<unix_seconds>` from Elgiganten's base64 Algolia signed key, if present. */
@@ -281,9 +289,12 @@ export class PriserClient {
         },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      if (!res.ok) throw new Error(`Elgiganten signed key answered HTTP ${res.status}`);
-      const body = (await res.json()) as { apiKey?: string };
-      if (!body.apiKey || typeof body.apiKey !== 'string') {
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Elgiganten signed key answered HTTP ${res.status}`);
+      }
+      const body = (await res.json()) as { apiKey?: unknown } | null;
+      if (!body || typeof body !== 'object' || typeof body.apiKey !== 'string' || !body.apiKey) {
         throw new Error('Elgiganten did not return an Algolia search key.');
       }
       const parsedExp = parseAlgoliaKeyExpiryMs(body.apiKey);
@@ -320,12 +331,19 @@ export class PriserClient {
 
     let res = await run(false);
     if (res.status === 403) {
+      await res.body?.cancel().catch(() => undefined);
       this.elgigantenKey = undefined;
       res = await run(true);
     }
-    if (!res.ok) throw new Error(`Elgiganten search answered HTTP ${res.status}`);
-    const data = (await res.json()) as { results?: { hits?: Record<string, unknown>[] }[] };
-    return data.results?.[0]?.hits ?? [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Elgiganten search answered HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { results?: { hits?: unknown }[] } | null;
+    const firstHits = Array.isArray(data?.results) ? data.results[0]?.hits : undefined;
+    return Array.isArray(firstHits)
+      ? firstHits.filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object' && !Array.isArray(h)))
+      : [];
   }
 
   private async callPrisjagt<T>(query: string, variables: Record<string, unknown>): Promise<T> {
@@ -339,9 +357,15 @@ export class PriserClient {
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`Prisjagt.dk answered HTTP ${res.status}`);
-    const body = (await res.json()) as { data?: T; errors?: { message?: string }[] };
-    if (!body.data && body.errors?.length) {
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Prisjagt.dk answered HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as { data?: T; errors?: { message?: string }[] } | null;
+    if (!body || typeof body !== 'object') {
+      throw new Error('Prisjagt.dk returned empty response.');
+    }
+    if (!body.data && Array.isArray(body.errors) && body.errors.length) {
       throw new Error(`Prisjagt.dk GraphQL error: ${body.errors[0]?.message ?? 'unknown error'}`);
     }
     if (!body.data) throw new Error('Prisjagt.dk returned empty response.');
@@ -370,7 +394,10 @@ export class PriserClient {
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`Komplett.dk UCP answered HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Komplett.dk UCP answered HTTP ${res.status}`);
+    }
     return parseUcpMcpPayload(await res.text());
   }
 
@@ -414,10 +441,11 @@ export class PriserClient {
       { q: query },
     );
 
-    const nodes = data.newSearch?.results?.products?.nodes ?? [];
+    const rawNodes = data.newSearch?.results?.products?.nodes;
+    const nodes = Array.isArray(rawNodes) ? rawNodes : [];
     const items: PriserItem[] = [];
     for (const n of nodes) {
-      if (n.__typename !== 'Product' || !n.productId || !n.name) continue;
+      if (!n || typeof n !== 'object' || n.__typename !== 'Product' || !n.productId || !n.name) continue;
       items.push({
         source: 'prisjagt',
         id: String(n.productId),
@@ -483,7 +511,9 @@ export class PriserClient {
     }
 
     const offers: PriserOffer[] = [];
-    for (const o of prod.prices?.nodes ?? []) {
+    const rawOfferNodes = Array.isArray(prod.prices?.nodes) ? prod.prices.nodes : [];
+    for (const o of rawOfferNodes) {
+      if (!o || typeof o !== 'object') continue;
       const store = o.store?.name?.trim();
       if (!store) continue;
       const excl = finitePositive(o.price?.exclShipping);
@@ -540,6 +570,7 @@ export class PriserClient {
     const rawProducts = Array.isArray(payload.products) ? (payload.products as Record<string, unknown>[]) : [];
     const items: PriserItem[] = [];
     for (const p of rawProducts) {
+      if (!p || typeof p !== 'object') continue;
       const id = String(p.id ?? '').trim();
       const title = typeof p.title === 'string' ? p.title.trim() : '';
       if (!id || !title) continue;
@@ -549,7 +580,7 @@ export class PriserClient {
       const v0 = variants[0];
       const avail = v0?.availability as { available?: boolean; status?: string } | undefined;
       const barcodes = Array.isArray(v0?.barcodes) ? (v0.barcodes as { type?: string; value?: string }[]) : [];
-      const gtin = barcodes.find((b) => b.type === 'GTIN' && b.value)?.value;
+      const gtin = barcodes.find((b) => b && b.type === 'GTIN' && b.value)?.value;
       const desc = p.description as { plain?: string } | undefined;
       const priceDkk = oereToDkk(priceRange?.min?.amount);
       const listPriceDkk = oereToDkk(listRange?.min?.amount);
@@ -578,7 +609,10 @@ export class PriserClient {
     if (hit) return hit;
 
     const payload = await this.callKomplettUcp('get_product', { id });
-    const p = payload.product as Record<string, unknown> | undefined;
+    const p =
+      payload.product && typeof payload.product === 'object' && !Array.isArray(payload.product)
+        ? (payload.product as Record<string, unknown>)
+        : undefined;
     if (!p || typeof p.title !== 'string') throw new Error(`Komplett.dk product "${id}" not found.`);
 
     const variants = Array.isArray(p.variants) ? (p.variants as Record<string, unknown>[]) : [];
@@ -589,11 +623,11 @@ export class PriserClient {
     const listPriceDkk = oereToDkk((v0?.list_price as { amount?: number } | undefined)?.amount ?? listRange?.min?.amount);
     const avail = v0?.availability as { available?: boolean; status?: string } | undefined;
     const barcodes = Array.isArray(v0?.barcodes) ? (v0.barcodes as { type?: string; value?: string }[]) : [];
-    const gtin = barcodes.find((b) => b.type === 'GTIN' && b.value)?.value;
+    const gtin = barcodes.find((b) => b && b.type === 'GTIN' && b.value)?.value;
     const desc = p.description as { plain?: string; html?: string } | undefined;
     const categories = Array.isArray(p.categories) ? (p.categories as { value?: string; taxonomy?: string }[]) : [];
-    const cat = categories.find((c) => c.taxonomy === 'merchant' && c.value?.includes('>'))?.value
-      ?? categories.find((c) => c.value?.includes('>'))?.value;
+    const cat = categories.find((c) => c && c.taxonomy === 'merchant' && c.value?.includes('>'))?.value
+      ?? categories.find((c) => c && c.value?.includes('>'))?.value;
     const ratingObj = p.rating as { average?: number; count?: number } | undefined;
 
     const detail: PriserProductDetail = {
@@ -641,7 +675,7 @@ export class PriserClient {
     else if (buyableOnline === false) stockParts.push('Ikke online');
     if (storesWithStock && storesWithStock > 0) stockParts.push(`${storesWithStock} varehuse`);
     const taxonomy = Array.isArray(h.productTaxonomy)
-      ? (h.productTaxonomy as { name?: string }[]).map((t) => t.name).filter(Boolean).join(' > ')
+      ? (h.productTaxonomy as { name?: string }[]).map((t) => t?.name).filter(Boolean).join(' > ')
       : undefined;
     const gtinRaw = h.GTIN;
     const gtin = Array.isArray(gtinRaw) ? String(gtinRaw[0] ?? '') || undefined : typeof gtinRaw === 'string' ? gtinRaw : undefined;
@@ -780,9 +814,14 @@ export class PriserClient {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`Power.dk answered HTTP ${res.status}`);
-    const data = (await res.json()) as { products?: Record<string, unknown>[] };
-    const items = (data.products ?? [])
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Power.dk answered HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { products?: unknown } | null;
+    const rawProducts = Array.isArray(data?.products) ? data.products : [];
+    const items = rawProducts
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && !Array.isArray(p)))
       .map((p) => this.mapPowerProduct(p))
       .filter((x): x is PriserProductDetail => Boolean(x))
       .slice(0, limit);
@@ -800,9 +839,15 @@ export class PriserClient {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`Power.dk answered HTTP ${res.status}`);
-    const data = (await res.json()) as Record<string, unknown>[];
-    const first = Array.isArray(data) && data[0] ? this.mapPowerProduct(data[0]) : undefined;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Power.dk answered HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as unknown;
+    const first =
+      Array.isArray(data) && data[0] && typeof data[0] === 'object' && !Array.isArray(data[0])
+        ? this.mapPowerProduct(data[0] as Record<string, unknown>)
+        : undefined;
     if (!first) throw new Error(`Power.dk product "${id}" not found.`);
     return this.setCached(cacheKey, first);
   }

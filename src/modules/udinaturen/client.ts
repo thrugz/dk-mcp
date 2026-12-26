@@ -76,10 +76,10 @@ function cleanText(s: unknown): string | undefined {
   return trimmed || undefined;
 }
 
-function resolveTypes(raw?: string): string[] | undefined {
+export function resolveTypes(raw?: string): string[] | undefined {
   if (!raw?.trim()) return undefined;
   const key = raw.trim().toLowerCase();
-  if (FACILITY_TYPE_ALIASES[key]) return FACILITY_TYPE_ALIASES[key];
+  if (Object.hasOwn(FACILITY_TYPE_ALIASES, key)) return FACILITY_TYPE_ALIASES[key];
   return [raw.trim()];
 }
 
@@ -94,11 +94,11 @@ interface GeoFaResponse {
 }
 
 function mapFeature(f: GeoFaFeature): OutdoorSpot {
-  const p = f.properties ?? {};
-  const lat = typeof p.lat === 'number' && Number.isFinite(p.lat) ? p.lat : undefined;
-  const lon = typeof p.lon === 'number' && Number.isFinite(p.lon) ? p.lon : undefined;
+  const p = f.properties && typeof f.properties === 'object' && !Array.isArray(f.properties) ? f.properties : {};
+  const lat = typeof p.lat === 'number' && Number.isFinite(p.lat) && p.lat >= -90 && p.lat <= 90 ? p.lat : undefined;
+  const lon = typeof p.lon === 'number' && Number.isFinite(p.lon) && p.lon >= -180 && p.lon <= 180 ? p.lon : undefined;
   const distM = typeof p.dist_m === 'number' && Number.isFinite(p.dist_m) ? p.dist_m : undefined;
-  const capacity = typeof p.antal_pl === 'number' && p.antal_pl > 0 ? p.antal_pl : undefined;
+  const capacity = typeof p.antal_pl === 'number' && Number.isFinite(p.antal_pl) && p.antal_pl > 0 ? p.antal_pl : undefined;
   return {
     id: String(p.objekt_id ?? p.noegle ?? ''),
     name: cleanText(p.navn) ?? cleanText(p.facil_ty) ?? 'Naturfacilitet',
@@ -138,12 +138,22 @@ export class UdinaturenClient {
       url,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`GeoFA / Udinaturen answered HTTP ${res.status}`);
-    const body = (await res.json()) as GeoFaResponse;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`GeoFA / Udinaturen answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('GeoFA / Udinaturen returned an unexpected JSON payload.');
+    }
+    const body = raw as GeoFaResponse;
     if (body.success === false) {
       throw new Error(`GeoFA query failed: ${body.message ?? 'unknown error'}`);
     }
-    const spots = (body.features ?? []).map(mapFeature);
+    const features = Array.isArray(body.features)
+      ? body.features.filter((f): f is GeoFaFeature => Boolean(f) && typeof f === 'object' && !Array.isArray(f))
+      : [];
+    const spots = features.map(mapFeature);
     setBoundedCache(this.cache, sql, { at: Date.now(), spots }, 128);
     return spots;
   }
@@ -155,7 +165,8 @@ export class UdinaturenClient {
     bookableOnly?: boolean;
     limit?: number;
   }): Promise<OutdoorSpot[]> {
-    const limit = Math.min(Math.max(opts.limit ?? 10, 1), 25);
+    const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.trunc(opts.limit) : 10;
+    const limit = Math.min(Math.max(rawLimit, 1), 25);
     const clauses: string[] = ['geometri IS NOT NULL'];
 
     const types = resolveTypes(opts.type);
@@ -212,9 +223,12 @@ export class UdinaturenClient {
   }): Promise<{ centerLabel: string; lat: number; lon: number; spots: OutdoorSpot[] }> {
     let lat = opts.lat;
     let lon = opts.lon;
-    let centerLabel = opts.place?.trim() || `${lat?.toFixed(4)}, ${lon?.toFixed(4)}`;
+    let centerLabel = opts.place?.trim() || '';
 
     if (lat === undefined || lon === undefined) {
+      if (lat !== undefined || lon !== undefined) {
+        throw new Error('Provide both `lat` and `lon` coordinates, or omit both and provide `place`.');
+      }
       if (!opts.place?.trim()) {
         throw new Error('Provide either a Danish place/address (`place`) or `lat`/`lon` coordinates.');
       }
@@ -224,9 +238,28 @@ export class UdinaturenClient {
       centerLabel = resolved.name;
     }
 
-    const limit = Math.min(Math.max(opts.limit ?? 10, 1), 25);
-    const radiusM = Math.min(Math.max(opts.radiusKm ?? 20, 1), 100) * 1000;
-    const pt = `ST_Transform(ST_SetSRID(ST_MakePoint(${Number(lon)}, ${Number(lat)}), 4326), 25832)`;
+    if (
+      typeof lat !== 'number' ||
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      typeof lon !== 'number' ||
+      !Number.isFinite(lon) ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      throw new Error('Invalid coordinates: `lat` must be a finite number in [-90, 90] and `lon` in [-180, 180].');
+    }
+
+    if (!centerLabel) {
+      centerLabel = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    }
+
+    const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) ? Math.trunc(opts.limit) : 10;
+    const limit = Math.min(Math.max(rawLimit, 1), 25);
+    const rawRadiusKm = typeof opts.radiusKm === 'number' && Number.isFinite(opts.radiusKm) ? opts.radiusKm : 20;
+    const radiusM = Math.min(Math.max(rawRadiusKm, 1), 100) * 1000;
+    const pt = `ST_Transform(ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326), 25832)`;
 
     const clauses: string[] = ['geometri IS NOT NULL', `ST_DWithin(geometri, ${pt}, ${radiusM})`];
     const types = resolveTypes(opts.type);

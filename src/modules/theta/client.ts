@@ -334,10 +334,25 @@ export class ThetaClient {
       throw new ThetaApiError(`${msg}${code ? ` [${code}]` : ''}`, res.status, code);
     }
 
+    if (res.status !== 204 && parsed === undefined) {
+      throw new ThetaApiError(
+        `Theta API returned unexpected non-JSON response (${res.status}).`,
+        res.status,
+        'INVALID_JSON',
+      );
+    }
+
     if (canCache) {
       setBoundedCache(this.cache, cacheKey, { at: Date.now(), value: parsed }, PUBLIC_CACHE_MAX);
     }
     return parsed as T;
+  }
+
+  private requireData<T>(res: { data?: T } | undefined, label: string): T {
+    if (!res || typeof res !== 'object' || res.data === undefined || res.data === null || typeof res.data !== 'object') {
+      throw new ThetaApiError(`Theta API returned unexpected empty ${label} payload.`, 502, 'INVALID_RESPONSE');
+    }
+    return res.data;
   }
 
   // ---- Public (and optionally authenticated) reads ----
@@ -358,7 +373,7 @@ export class ThetaClient {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async groups(opts: {
@@ -381,7 +396,7 @@ export class ThetaClient {
       auth: opts.member ? 'required' : 'optional',
       cacheTtlMs: opts.member ? 0 : PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async groupsNear(opts: {
@@ -403,7 +418,7 @@ export class ThetaClient {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    const nearRaw = res.data?.near ?? [];
+    const nearRaw = Array.isArray(res?.data?.near) ? res.data.near : [];
     const near: Array<{ group: ThetaGroupSummary; distanceM?: number }> = [];
     for (const item of nearRaw) {
       const g = item.group ?? (item.id && item.name ? (item as ThetaGroupSummary) : undefined);
@@ -411,7 +426,7 @@ export class ThetaClient {
         near.push(item.distanceM !== undefined ? { group: g, distanceM: item.distanceM } : { group: g });
       }
     }
-    return { near, inYourArea: res.data?.inYourArea ?? [] };
+    return { near, inYourArea: Array.isArray(res?.data?.inYourArea) ? res.data.inYourArea : [] };
   }
 
   async groupCount(): Promise<{ total: number; withoutLocation: number }> {
@@ -420,17 +435,17 @@ export class ThetaClient {
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
     return {
-      total: res.data?.total ?? 0,
-      withoutLocation: res.data?.withoutLocation ?? 0,
+      total: res?.data?.total ?? 0,
+      withoutLocation: res?.data?.withoutLocation ?? 0,
     };
   }
 
   async group(ref: string | number): Promise<ThetaGroupSummary> {
-    const res = await this.request<{ data: ThetaGroupSummary }>('GET', `/groups/${validateRef(ref, 'group ref')}`, {
+    const res = await this.request<{ data?: ThetaGroupSummary }>('GET', `/groups/${validateRef(ref, 'group ref')}`, {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data;
+    return this.requireData(res, 'group');
   }
 
   async groupPosts(ref: string | number, limit = 15): Promise<ThetaPost[]> {
@@ -439,15 +454,15 @@ export class ThetaClient {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async post(id: number | string): Promise<ThetaPost> {
-    const res = await this.request<{ data: ThetaPost }>('GET', `/posts/${validateRef(id, 'post id')}`, {
+    const res = await this.request<{ data?: ThetaPost }>('GET', `/posts/${validateRef(id, 'post id')}`, {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data;
+    return this.requireData(res, 'post');
   }
 
   async postComments(id: number | string, limit = 25): Promise<ThetaComment[]> {
@@ -456,7 +471,7 @@ export class ThetaClient {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async events(opts: {
@@ -479,15 +494,15 @@ export class ThetaClient {
       auth: opts.attendingMe ? 'required' : 'optional',
       cacheTtlMs: opts.attendingMe ? 0 : PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async event(id: number | string): Promise<ThetaEvent> {
-    const res = await this.request<{ data: ThetaEvent }>('GET', `/events/${validateRef(id, 'event id')}`, {
+    const res = await this.request<{ data?: ThetaEvent }>('GET', `/events/${validateRef(id, 'event id')}`, {
       auth: 'optional',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data;
+    return this.requireData(res, 'event');
   }
 
   async thetaNews(limit = 5): Promise<Array<ThetaPost & { thetaNews?: { headline?: string; publishAt?: string } }>> {
@@ -498,17 +513,17 @@ export class ThetaClient {
       auth: 'none',
       cacheTtlMs: PUBLIC_CACHE_TTL_MS,
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   // ---- Authenticated personal reads ----
 
   async me(tokenOverride?: string): Promise<ThetaMe> {
-    const res = await this.request<{ data: ThetaMe }>('GET', '/me', {
+    const res = await this.request<{ data?: ThetaMe }>('GET', '/me', {
       auth: 'required',
       tokenOverride,
     });
-    return res.data;
+    return this.requireData(res, 'me');
   }
 
   async feed(opts: { sort?: 'newest' | 'recent_comments' | 'popular'; limit?: number } = {}): Promise<ThetaPost[]> {
@@ -516,7 +531,7 @@ export class ThetaClient {
       query: { sort: opts.sort ?? 'newest', limit: opts.limit ?? 15 },
       auth: 'required',
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async bookmarks(limit = 20): Promise<ThetaPost[]> {
@@ -524,7 +539,7 @@ export class ThetaClient {
       query: { limit },
       auth: 'required',
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async conversations(opts: { state?: 'accepted' | 'pending'; unreadOnly?: boolean; q?: string; limit?: number } = {}): Promise<ThetaConversation[]> {
@@ -537,7 +552,7 @@ export class ThetaClient {
       },
       auth: 'required',
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async conversationMessages(conversationId: number | string, limit = 25): Promise<ThetaMessage[]> {
@@ -546,7 +561,7 @@ export class ThetaClient {
       `/conversations/${validateRef(conversationId, 'conversation id')}/messages`,
       { query: { limit }, auth: 'required' },
     );
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   async notifications(opts: { unreadOnly?: boolean; limit?: number } = {}): Promise<ThetaNotification[]> {
@@ -557,7 +572,7 @@ export class ThetaClient {
       },
       auth: 'required',
     });
-    return res.data ?? [];
+    return Array.isArray(res?.data) ? res.data : [];
   }
 
   // ---- Authenticated personal writes ----
@@ -565,21 +580,21 @@ export class ThetaClient {
   async createPost(ref: string | number, bodyMarkdown: string, opts: { title?: string } = {}): Promise<ThetaPost> {
     const body: Record<string, unknown> = { bodyMarkdown };
     if (opts.title?.trim()) body.title = opts.title.trim();
-    const res = await this.request<{ data: ThetaPost }>('POST', `/groups/${validateRef(ref, 'group ref')}/posts`, {
+    const res = await this.request<{ data?: ThetaPost }>('POST', `/groups/${validateRef(ref, 'group ref')}/posts`, {
       body,
       auth: 'required',
       idempotent: true,
     });
-    return res.data;
+    return this.requireData(res, 'created post');
   }
 
   async createComment(postId: number | string, bodyMarkdown: string): Promise<ThetaComment> {
-    const res = await this.request<{ data: ThetaComment }>('POST', `/posts/${validateRef(postId, 'post id')}/comments`, {
+    const res = await this.request<{ data?: ThetaComment }>('POST', `/posts/${validateRef(postId, 'post id')}/comments`, {
       body: { bodyMarkdown },
       auth: 'required',
       idempotent: true,
     });
-    return res.data;
+    return this.requireData(res, 'created comment');
   }
 
   async setReaction(postId: number | string, emoji: string): Promise<void> {
@@ -603,12 +618,12 @@ export class ThetaClient {
   ): Promise<ThetaMessage> {
     const body: Record<string, unknown> = { bodyMarkdown };
     if (replyToMessageId !== undefined) body.replyToMessageId = replyToMessageId;
-    const res = await this.request<{ data: ThetaMessage }>(
+    const res = await this.request<{ data?: ThetaMessage }>(
       'POST',
       `/conversations/${validateRef(conversationId, 'conversation id')}/messages`,
       { body, auth: 'required', idempotent: true },
     );
-    return res.data;
+    return this.requireData(res, 'sent message');
   }
 
   async setRsvp(eventId: number | string, status: 'going' | 'interested' | 'not_going', joinGroup?: boolean): Promise<void> {
@@ -643,19 +658,19 @@ export class ThetaClient {
   }
 
   async redeemLoginCode(email: string, code: string): Promise<ThetaAuthSession> {
-    const res = await this.request<{ data: ThetaAuthSession }>('POST', '/login-codes/redeem', {
+    const res = await this.request<{ data?: ThetaAuthSession }>('POST', '/login-codes/redeem', {
       body: { email: email.trim(), code: code.trim() },
       auth: 'none',
     });
-    return res.data;
+    return this.requireData(res, 'login session');
   }
 
   async loginWithPassword(login: string, password: string): Promise<ThetaAuthSession> {
-    const res = await this.request<{ data: ThetaAuthSession }>('POST', '/sessions', {
+    const res = await this.request<{ data?: ThetaAuthSession }>('POST', '/sessions', {
       body: { login: login.trim(), password },
       auth: 'none',
     });
-    return res.data;
+    return this.requireData(res, 'login session');
   }
 
   async verifyTwoStep(
@@ -663,11 +678,11 @@ export class ThetaClient {
     method: 'totp' | 'recoveryCode',
     code: string,
   ): Promise<ThetaAuthSession> {
-    const res = await this.request<{ data: ThetaAuthSession }>('POST', '/two-step/verify', {
+    const res = await this.request<{ data?: ThetaAuthSession }>('POST', '/two-step/verify', {
       body: { method, code: code.trim() },
       tokenOverride: token,
     });
-    return res.data;
+    return this.requireData(res, 'two-step session');
   }
 
   async logoutSession(): Promise<void> {

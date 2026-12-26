@@ -49,20 +49,37 @@ export interface Message {
   typeProperties?: { displayName?: string; header?: string };
 }
 
-let cachedUserId: string | undefined;
+let cachedUserIds = new WeakMap<Http, string>();
 
-export function clearUserIdCache(): void {
-  cachedUserId = undefined;
+export function clearUserIdCache(http?: Http): void {
+  if (http) cachedUserIds.delete(http);
+  else cachedUserIds = new WeakMap<Http, string>();
+}
+
+async function authedOrClear(
+  http: Http,
+  method: string,
+  pathOrUrl: string,
+  init?: { body?: string | FormData; headers?: Record<string, string>; accept?: string },
+) {
+  try {
+    return await http.authed(method, pathOrUrl, init);
+  } catch (e) {
+    if (e instanceof DbaError && e.status === 401) clearUserIdCache(http);
+    throw e;
+  }
 }
 
 /** The numeric DBA user id the messaging API is keyed on, read from the My items page. */
 export async function userId(http: Http): Promise<string> {
-  if (cachedUserId) return cachedUserId;
-  const r = await http.authed('GET', '/my-items', { accept: 'text/html' });
+  const cached = cachedUserIds.get(http);
+  if (cached) return cached;
+  const r = await authedOrClear(http, 'GET', '/my-items', { accept: 'text/html' });
   const m = r.text.match(/"userId"\s*:\s*"?(\d+)/);
-  if (r.status !== 200 || !m) throw new DbaError('Could not find your DBA user id (not logged in?). Run `dba-mcp login`.');
-  cachedUserId = m[1]!;
-  return cachedUserId;
+  if (r.status !== 200 || !m) throw new DbaError('Could not find your DBA user id (not logged in?). Run `dk-mcp login dba`.');
+  const id = m[1]!;
+  cachedUserIds.set(http, id);
+  return id;
 }
 
 /** DBA sends local Copenhagen times without an offset, e.g. "2026-11-15T08:19:08.493928". */
@@ -91,7 +108,7 @@ export async function listConversations(http: Http, opts: { offset?: number; lim
     limit: String(opts.limit ?? 20),
     numberOfConversationsInGroup: '10',
   });
-  const r = await http.authed('GET', `${base(uid)}/conversationgroups?${p}`);
+  const r = await authedOrClear(http, 'GET', `${base(uid)}/conversationgroups?${p}`);
   if (r.status !== 200) throw new DbaError(`Listing your messages failed (${r.status}).`, r.status);
   return parseJson<ConversationGroup[]>(r.text, 'your messages');
 }
@@ -99,7 +116,7 @@ export async function listConversations(http: Http, opts: { offset?: number; lim
 export async function readConversation(http: Http, conversationId: string): Promise<Message[]> {
   const uid = await userId(http);
   const p = new URLSearchParams({ order: 'asc', size: '50' });
-  const r = await http.authed('GET', `${base(uid)}/conversations/${checkId(conversationId)}/messages?${p}`);
+  const r = await authedOrClear(http, 'GET', `${base(uid)}/conversations/${checkId(conversationId)}/messages?${p}`);
   if (r.status === 404) throw new DbaError('Conversation not found.', 404);
   if (r.status !== 200) throw new DbaError(`Reading the conversation failed (${r.status}).`, r.status);
   return parseJson<{ messageResponseList?: Message[] }>(r.text, 'the conversation').messageResponseList ?? [];
@@ -114,7 +131,7 @@ export async function sendMessage(http: Http, conversationId: string, body: stri
     sent: new Date().toISOString(),
     attachments: [],
   };
-  const r = await http.authed('POST', `${base(uid)}/conversations/${checkId(conversationId)}/messages`, {
+  const r = await authedOrClear(http, 'POST', `${base(uid)}/conversations/${checkId(conversationId)}/messages`, {
     body: JSON.stringify(payload),
     headers: { referer: 'https://www.dba.dk/messages' },
   });
