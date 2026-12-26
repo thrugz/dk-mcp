@@ -42,6 +42,18 @@ function flagValue(args: string[], name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
+export function parseCliPort(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid --port "${raw}". Expected an integer between 1 and 65535.`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+    throw new Error(`Invalid --port "${raw}". Expected an integer between 1 and 65535.`);
+  }
+  return n;
+}
+
 async function main(args: string[]): Promise<number> {
   const cmd = args[0] ?? 'serve';
   const rest = args.slice(1);
@@ -53,17 +65,45 @@ async function main(args: string[]): Promise<number> {
 
     case 'ui': {
       const { runLocalUi } = await import('./ui/local-setup.js');
+      const hasPort = rest.includes('--port');
       const portArg = flagValue(rest, '--port');
-      await runLocalUi(portArg ? Number(portArg) : 4317);
+      let port = 4317;
+      if (hasPort) {
+        if (!portArg) {
+          process.stderr.write('Invalid --port: missing port number (expected 1..65535).\n');
+          return 2;
+        }
+        try {
+          port = parseCliPort(portArg);
+        } catch (e) {
+          process.stderr.write(`${(e as Error).message}\n`);
+          return 2;
+        }
+      }
+      await runLocalUi(port);
       return -1;
     }
 
     case 'serve-http': {
       const { runPublicHttp } = await import('./http-server.js');
+      const hasPort = rest.includes('--port');
       const portArg = flagValue(rest, '--port');
       const hostArg = flagValue(rest, '--host');
+      let port: number | undefined;
+      if (hasPort) {
+        if (!portArg) {
+          process.stderr.write('Invalid --port: missing port number (expected 1..65535).\n');
+          return 2;
+        }
+        try {
+          port = parseCliPort(portArg);
+        } catch (e) {
+          process.stderr.write(`${(e as Error).message}\n`);
+          return 2;
+        }
+      }
       await runPublicHttp({
-        ...(portArg ? { port: Number(portArg) } : {}),
+        ...(port !== undefined ? { port } : {}),
         ...(hostArg ? { host: hostArg } : {}),
       });
       return -1;

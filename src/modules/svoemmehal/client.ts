@@ -82,40 +82,52 @@ export function normalizeText(s: string): string {
 export function normalizeFeature(raw?: string): string | undefined {
   if (!raw?.trim()) return undefined;
   const k = raw.trim().toLowerCase();
-  return FEATURE_ALIASES[k] ?? k;
+  return Object.hasOwn(FEATURE_ALIASES, k) ? FEATURE_ALIASES[k] : k;
 }
+
+const MAX_NUXT_DEPTH = 64;
 
 /** Resolve Nuxt 3 serialized __NUXT_DATA__ array graph into plain JS objects. */
 export function decodeNuxtData(arr: unknown[]): unknown {
+  if (!Array.isArray(arr) || arr.length === 0) return undefined;
   const cache = new Map<number, unknown>();
-  const resolve = (idx: unknown): unknown => {
-    if (typeof idx !== 'number' || idx < 0 || idx >= arr.length) return idx;
+  const seen = new Set<number>();
+  const resolve = (idx: unknown, depth: number): unknown => {
+    if (depth > MAX_NUXT_DEPTH) return undefined;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= arr.length) return idx;
+    if (seen.has(idx)) return undefined;
     if (cache.has(idx)) return cache.get(idx);
-    const val = arr[idx];
-    if (Array.isArray(val)) {
-      if (
-        val.length === 2 &&
-        typeof val[0] === 'string' &&
-        (val[0] === 'ShallowReactive' || val[0] === 'Reactive' || val[0] === 'Ref' || val[0] === 'ShallowRef')
-      ) {
-        const inner = resolve(val[1]);
-        cache.set(idx, inner);
-        return inner;
+    seen.add(idx);
+    try {
+      const val = arr[idx];
+      if (Array.isArray(val)) {
+        if (
+          val.length === 2 &&
+          typeof val[0] === 'string' &&
+          (val[0] === 'ShallowReactive' || val[0] === 'Reactive' || val[0] === 'Ref' || val[0] === 'ShallowRef')
+        ) {
+          const inner = resolve(val[1], depth + 1);
+          cache.set(idx, inner);
+          return inner;
+        }
+        const out: unknown[] = [];
+        cache.set(idx, out);
+        for (const item of val) out.push(resolve(item, depth + 1));
+        return out;
       }
-      const out: unknown[] = [];
-      cache.set(idx, out);
-      for (const item of val) out.push(resolve(item));
-      return out;
+      if (val && typeof val === 'object') {
+        const out: Record<string, unknown> = {};
+        cache.set(idx, out);
+        for (const [k, v] of Object.entries(val)) out[k] = resolve(v, depth + 1);
+        return out;
+      }
+      cache.set(idx, val);
+      return val;
+    } finally {
+      seen.delete(idx);
     }
-    if (val && typeof val === 'object') {
-      const out: Record<string, unknown> = {};
-      cache.set(idx, out);
-      for (const [k, v] of Object.entries(val)) out[k] = resolve(v);
-      return out;
-    }
-    return val;
   };
-  return resolve(0);
+  return resolve(0, 0);
 }
 
 /** Parse official Copenhagen municipal opening hours from svoemkbh.kk.dk HTML. */
@@ -167,24 +179,49 @@ export class SvoemmehalClient {
         signal: AbortSignal.timeout(10_000),
       }).catch(() => undefined),
     ]);
-    if (!guideRes.ok) throw new Error(`Svømmehalsguide answered HTTP ${guideRes.status}`);
+    if (!guideRes.ok) {
+      await Promise.all([
+        guideRes.body?.cancel().catch(() => undefined),
+        kbhRes?.body?.cancel().catch(() => undefined),
+      ]);
+      throw new Error(`Svømmehalsguide answered HTTP ${guideRes.status}`);
+    }
 
     const guideHtml = await guideRes.text();
     const m = guideHtml.match(/<script[^>]*\bid="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-    if (!m) throw new Error('Could not locate catalog payload on svoemmehalsguide.dk');
+    if (!m) {
+      await kbhRes?.body?.cancel().catch(() => undefined);
+      throw new Error('Could not locate catalog payload on svoemmehalsguide.dk');
+    }
 
-    const root = decodeNuxtData(JSON.parse(m[1]!) as unknown[]) as {
-      data?: Record<string, { halls?: Record<string, unknown>[] }>;
-    };
-    const rawHalls = root?.data?.['public-swim-catalog']?.halls ?? [];
+    const parsedNuxt = JSON.parse(m[1]!) as unknown;
+    if (!Array.isArray(parsedNuxt)) {
+      await kbhRes?.body?.cancel().catch(() => undefined);
+      throw new Error('Invalid catalog payload on svoemmehalsguide.dk');
+    }
+    const root = decodeNuxtData(parsedNuxt) as {
+      data?: Record<string, { halls?: unknown }>;
+    } | undefined;
+    const rawHallsCandidate = root?.data?.['public-swim-catalog']?.halls;
+    const rawHalls = Array.isArray(rawHallsCandidate)
+      ? rawHallsCandidate.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+      : [];
 
-    const kbhHours = kbhRes && kbhRes.ok ? parseSvoemKbhHours(await kbhRes.text()) : new Map<string, SvoemmehalHour[]>();
+    let kbhHours = new Map<string, SvoemmehalHour[]>();
+    if (kbhRes) {
+      if (kbhRes.ok) {
+        kbhHours = parseSvoemKbhHours(await kbhRes.text());
+      } else {
+        await kbhRes.body?.cancel().catch(() => undefined);
+      }
+    }
 
     const halls: Svoemmehal[] = rawHalls.map((r) => {
       const name = String(r.name ?? '');
       const aliases = Array.isArray(r.aliases) ? r.aliases.map(String) : [];
       const rawPrices = Array.isArray(r.prices) ? (r.prices as Record<string, unknown>[]) : [];
       const prices: SvoemmehalPrice[] = rawPrices
+        .filter((p) => Boolean(p && typeof p === 'object'))
         .map((p) => ({
           label: String(p.label ?? ''),
           amount: typeof p.amount === 'number' ? p.amount : undefined,
@@ -204,6 +241,7 @@ export class SvoemmehalClient {
         hoursSource = 'SvømKBH (Københavns Kommune, live)';
       } else if (Array.isArray(r.hours) && r.hours.length) {
         hours = (r.hours as Record<string, unknown>[])
+          .filter((h) => Boolean(h && typeof h === 'object'))
           .map((h) => ({
             day: String(h.day ?? h.label ?? h.days ?? ''),
             hours: String(h.hours ?? h.time ?? h.value ?? ''),
@@ -236,7 +274,9 @@ export class SvoemmehalClient {
       };
     });
 
-    this.cache = { at: Date.now(), halls };
+    if (halls.length > 0) {
+      this.cache = { at: Date.now(), halls };
+    }
     return halls;
   }
 

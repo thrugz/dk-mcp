@@ -414,7 +414,7 @@ function extractText(content: unknown): string {
 }
 
 export interface RunLiveChecksOptions {
-  /** Only probe these module ids (default: all 33 public modules). */
+  /** Only probe these module ids (default: all 34 public modules). */
   onlyModules?: string[];
   /** Per-probe timeout in milliseconds (default: 15000). */
   timeoutMs?: number;
@@ -546,11 +546,13 @@ export async function checkRemoteMcpEndpoint(
           accept: 'application/json, text/event-stream',
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        signal: AbortSignal.timeout(timeoutMs),
       }),
       timeoutMs,
       mcpUrl,
     );
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       return {
         url: mcpUrl,
         ok: false,

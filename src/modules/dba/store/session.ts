@@ -77,13 +77,19 @@ export class CookieJar {
       const value = pair!.slice(eq + 1).trim();
       const c: StoredCookie = { name, value, domain: host, path: '/', expires: -1, secure: false };
       let hasMaxAge = false;
+      let rejected = false;
       for (const a of attrs) {
         const [k, ...v] = a.trim().split('=');
         const key = k!.toLowerCase();
         const val = v.join('=').trim();
         if (key === 'domain' && val) {
-          const lower = val.toLowerCase();
-          c.domain = lower.startsWith('.') ? lower : `.${lower}`;
+          const dom = val.toLowerCase().replace(/^\./, '');
+          const domainMatches = Boolean(dom) && !dom.startsWith('.') && (host === dom || host.endsWith(`.${dom}`));
+          if (!domainMatches || !/(^|\.)dba\.dk$/i.test(dom)) {
+            rejected = true;
+            break;
+          }
+          c.domain = `.${dom}`;
         } else if (key === 'path' && val) c.path = val;
         else if (key === 'max-age') {
           if (/^-?\d+$/.test(val)) {
@@ -99,6 +105,7 @@ export class CookieJar {
         } else if (key === 'secure') c.secure = true;
         else if (key === 'httponly') c.httpOnly = true;
       }
+      if (rejected) continue;
       const i = this.cookies.findIndex(
         (x) => x.name === c.name && x.domain.toLowerCase() === c.domain && x.path === c.path,
       );
@@ -128,12 +135,12 @@ export async function loadSession(): Promise<{ jar: CookieJar; savedAt: number }
   const sealed = await readIfExists(paths.session());
   if (!sealed) return undefined;
   const k = await resolveKey({ create: false });
-  if (!k) throw new DbaError('Found a saved DBA session but no key to open it. Run `dba-mcp login` again.');
+  if (!k) throw new DbaError('Found a saved DBA session but no key to open it. Run `dk-mcp login dba` again.');
   let file: SessionFile;
   try {
     file = JSON.parse(open(k.key, sealed).toString('utf8')) as SessionFile;
   } catch {
-    throw new DbaError('The saved DBA session could not be decrypted. Run `dba-mcp login` again.');
+    throw new DbaError('The saved DBA session could not be decrypted. Run `dk-mcp login dba` again.');
   }
   return { jar: new CookieJar(file.cookies), savedAt: file.savedAt };
 }

@@ -73,6 +73,8 @@ const DECOY_PREFIXES = ['/wp-admin', '/wp-content/', '/wp-includes/', '/phpmyadm
 const MAX_QUEUE = 200;
 const MAX_BATCH = 50;
 const MAX_EVENTS_PER_SEC = 20;
+const MAX_EVENTS_PER_IP_PER_SEC = 6;
+const MAX_BANS = 10_000;
 const MAX_MAZE_BODY_BYTES = 2_048;
 const TARPIT_MAX_OPEN = 16;
 const TARPIT_BYTES_PER_TICK = 6; // ~24 B/s at 250 ms ticks
@@ -84,6 +86,14 @@ const SWEEP_MAX_IPS = 5_000;
 const DECOY_DB_PASS = randomBytes(12).toString('hex');
 const DECOY_REDIS_PASS = randomBytes(12).toString('hex');
 const DECOY_SESSION_SECRET = randomBytes(32).toString('hex');
+
+const MANO_SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+  'cache-control': 'no-store',
+});
 
 const SQLI_RE = /(union(%20|\+|\s)+(all(%20|\+|\s)+)?select|%27(%20|\+|\s)*(or|and)(%20|\+|\s)|'\s*(or|and)\s|sleep\(|benchmark\(|information_schema)/i;
 const XSS_RE = /(%3cscript|<script|javascript:|onerror(%3d|=)|onload(%3d|=)|%3csvg)/i;
@@ -183,6 +193,7 @@ function readBoundedJson(req: IncomingMessage, maxBytes = MAX_MAZE_BODY_BYTES): 
         finish({});
       }
     });
+    req.once('close', () => finish({}));
     req.on('error', () => finish({}));
   });
 }
@@ -355,6 +366,7 @@ export class ManoSpoke {
   private etag: string | null = null;
   private secWindow = 0;
   private writesThisSec = 0;
+  private readonly writesByIpThisSec = new Map<string, number>();
   private dropped = 0;
   private tarpitOpen = 0;
   private readonly tarpitClosers = new Set<() => void>();
@@ -375,14 +387,20 @@ export class ManoSpoke {
 
   /** Reads Hub switch value; fails open to "armed" when the Hub has never answered. */
   isSwitchEnabled(key: string): boolean {
-    const sw = this.switches[key];
-    const v = (sw ? (sw.value ?? sw.effective) : 'true').toLowerCase();
+    const sw = Object.hasOwn(this.switches, key) ? this.switches[key] : undefined;
+    const raw: unknown = sw ? (sw.value ?? sw.effective) : 'true';
+    const v = (
+      typeof raw === 'string' ? raw : typeof raw === 'boolean' || typeof raw === 'number' ? String(raw) : 'true'
+    )
+      .trim()
+      .toLowerCase();
     return v === 'true' || v === 'on' || v === '1' || v === 'enforce';
   }
 
   getLabyrinthMode(): LabyrinthMode {
-    const sw = this.switches.labyrinth_mode;
-    return normalizeLabyrinthMode(sw ? (sw.value ?? sw.effective) : null, this.defaultLabyrinthMode);
+    const sw = Object.hasOwn(this.switches, 'labyrinth_mode') ? this.switches.labyrinth_mode : undefined;
+    const raw: unknown = sw ? (sw.value ?? sw.effective) : null;
+    return normalizeLabyrinthMode(typeof raw === 'string' ? raw : null, this.defaultLabyrinthMode);
   }
 
   isBanned(ip: string | null | undefined, now = Date.now()): boolean {
@@ -405,10 +423,21 @@ export class ManoSpoke {
     if (sec !== this.secWindow) {
       this.secWindow = sec;
       this.writesThisSec = 0;
+      this.writesByIpThisSec.clear();
+    }
+    if (ev.ip) {
+      const ipCount = this.writesByIpThisSec.get(ev.ip) ?? 0;
+      if (ipCount >= MAX_EVENTS_PER_IP_PER_SEC) {
+        this.dropped += 1;
+        return;
+      }
     }
     if (this.writesThisSec >= MAX_EVENTS_PER_SEC) {
       this.dropped += 1;
       return;
+    }
+    if (ev.ip) {
+      this.writesByIpThisSec.set(ev.ip, (this.writesByIpThisSec.get(ev.ip) ?? 0) + 1);
     }
     this.writesThisSec += 1;
     if (this.queue.length >= MAX_QUEUE) {
@@ -448,6 +477,7 @@ export class ManoSpoke {
         body: JSON.stringify({ events: batch }),
         signal: AbortSignal.timeout(2_000),
       });
+      await res.body?.cancel().catch(() => undefined);
       if (!res.ok) this.dropped += batch.length;
     } catch {
       this.dropped += batch.length;
@@ -462,18 +492,27 @@ export class ManoSpoke {
         headers,
         signal: AbortSignal.timeout(2_000),
       });
-      if (res.status === 304) return true;
-      if (!res.ok) return false;
+      if (res.status === 304) {
+        await res.body?.cancel().catch(() => undefined);
+        return true;
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return false;
+      }
       this.etag = res.headers.get('etag');
       const body = (await res.json()) as {
         switches?: Record<string, { value: string | null; effective: string }>;
         bannedIps?: Array<{ ip: string; expiresAt: string }>;
       };
-      if (body.switches && typeof body.switches === 'object') this.switches = body.switches;
+      if (body.switches && typeof body.switches === 'object' && !Array.isArray(body.switches)) {
+        this.switches = body.switches;
+      }
       if (Array.isArray(body.bannedIps)) {
         const next = new Map<string, number>();
         const now = Date.now();
         for (const b of body.bannedIps) {
+          if (next.size >= MAX_BANS) break;
           const exp = Date.parse(b?.expiresAt ?? '');
           if (typeof b?.ip === 'string' && Number.isFinite(exp) && exp > now) next.set(b.ip, exp);
         }
@@ -500,6 +539,7 @@ export class ManoSpoke {
         }),
         signal: AbortSignal.timeout(2_000),
       });
+      await res.body?.cancel().catch(() => undefined);
       return res.ok;
     } catch {
       return false;
@@ -550,6 +590,7 @@ export class ManoSpoke {
         }),
         signal: AbortSignal.timeout(3_000),
       });
+      await res.body?.cancel().catch(() => undefined);
       return res.ok;
     } catch {
       return false;
@@ -584,11 +625,14 @@ export class ManoSpoke {
    */
   guard(req: IncomingMessage, res: ServerResponse, pathname: string, ip: string): boolean {
     const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null;
+    const isHead = (req.method ?? 'GET').toUpperCase() === 'HEAD';
 
     if (this.isBanned(ip) && this.isSwitchEnabled('ban_enforcement')) {
       this.record({ kind: 'banned_request', severity: 'info', action: 'blocked', ip, userAgent: ua, path: pathname });
-      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-      res.end('Forbidden');
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(403, { ...MANO_SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+        res.end(isHead ? undefined : 'Forbidden');
+      }
       return true;
     }
 
@@ -603,8 +647,10 @@ export class ManoSpoke {
         path: pathname,
         detail: { class: attackClass },
       });
-      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-      res.end('Forbidden');
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(403, { ...MANO_SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+        res.end(isHead ? undefined : 'Forbidden');
+      }
       return true;
     }
 
@@ -646,15 +692,32 @@ export class ManoSpoke {
           path: pathname,
           detail: { ...result.telemetry },
         });
-        if (!res.writableEnded) {
-          res.writeHead(result.status, { 'content-type': result.contentType, 'cache-control': 'no-store' });
-          res.end(result.body);
+        if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+          res.writeHead(result.status, { ...MANO_SECURITY_HEADERS, 'content-type': result.contentType });
+          res.end(isHead ? undefined : result.body);
         }
       });
       return true;
     }
 
     const payload = fakeDecoyPayload(decoy.subtype, pathname, this.canaries);
+    if (isHead) {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(200, { ...MANO_SECURITY_HEADERS, 'content-type': payload.contentType });
+        res.end();
+      }
+      this.record({
+        kind: 'decoy_hit',
+        severity: 'warning',
+        action: 'logged',
+        ip,
+        userAgent: ua,
+        path: pathname,
+        detail: { subtype: decoy.subtype, method: 'HEAD' },
+      });
+      return true;
+    }
+
     const saturated = !this.tarpit(res, payload.body, payload.contentType);
     this.record({
       kind: 'decoy_hit',
@@ -703,9 +766,12 @@ export class ManoSpoke {
 
   /** Slow-drips a path-appropriate decoy payload (max 16 at once). Returns false and sends a 404 when full. */
   private tarpit(res: ServerResponse, body: string, contentType = 'text/plain; charset=utf-8'): boolean {
+    if (res.writableEnded || res.destroyed) return true;
     if (this.tarpitOpen >= TARPIT_MAX_OPEN) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-      res.end('Not Found');
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(404, { ...MANO_SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+      }
       return false;
     }
     this.tarpitOpen += 1;
@@ -721,7 +787,7 @@ export class ManoSpoke {
       if (limit) clearTimeout(limit);
       this.tarpitClosers.delete(close);
       this.tarpitOpen = Math.max(0, this.tarpitOpen - 1);
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !res.destroyed) {
         try {
           res.end();
         } catch {
@@ -731,16 +797,27 @@ export class ManoSpoke {
     };
     this.tarpitClosers.add(close);
     res.on('close', close);
-    res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-    res.write(buf.subarray(0, offset));
+    res.on('error', close);
+    try {
+      res.writeHead(200, { ...MANO_SECURITY_HEADERS, 'content-type': contentType, 'x-accel-buffering': 'no' });
+      res.write(buf.subarray(0, offset));
+    } catch {
+      close();
+      return true;
+    }
     if (offset >= buf.length) {
       close();
       return true;
     }
     tick = setInterval(() => {
-      if (closed || res.writableEnded) return close();
+      if (closed || res.writableEnded || res.destroyed) return close();
       const end = Math.min(buf.length, offset + TARPIT_BYTES_PER_TICK);
-      res.write(buf.subarray(offset, end));
+      try {
+        res.write(buf.subarray(offset, end));
+      } catch {
+        close();
+        return;
+      }
       offset = end;
       if (offset >= buf.length) close();
     }, 250);

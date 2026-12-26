@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { fail, ok } from '../../core/result.js';
-import { AdresserClient } from './client.js';
+import { AdresserClient, DAR_UUID_RE } from './client.js';
 
 export function registerAdresserTools(server: McpServer, client: AdresserClient = new AdresserClient()): void {
   server.registerTool(
@@ -13,7 +13,7 @@ export function registerAdresserTools(server: McpServer, client: AdresserClient 
       description:
         'Phonetic, typo-tolerant search for official Danish addresses via Klimadatastyrelsen\'s Adressevælger (the replacement for DAWA). Returns official DAR UUIDs and husnummerIds.',
       inputSchema: {
-        query: z.string().min(2).describe('Danish address text, e.g. "Rentemestervej 8, 2400"'),
+        query: z.string().trim().min(2).max(200).describe('Danish address text, e.g. "Rentemestervej 8, 2400"'),
         limit: z.number().int().min(1).max(25).default(8),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -39,7 +39,12 @@ export function registerAdresserTools(server: McpServer, client: AdresserClient 
       description:
         'Resolve a DAR husnummerId (from dk_address_search) to municipality code, postcode, road code, and WGS84 lat/lon coordinates (converted from EPSG:25832).',
       inputSchema: {
-        husnummerId: z.string().describe('DAR husnummer UUID from dk_address_search'),
+        husnummerId: z
+          .string()
+          .trim()
+          .max(64)
+          .regex(DAR_UUID_RE, 'Expected a valid DAR husnummer UUID')
+          .describe('DAR husnummer UUID from dk_address_search'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

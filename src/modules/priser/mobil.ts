@@ -17,7 +17,7 @@
  * in-flight request coalescing, and bounded in-memory caching.
  */
 
-import { setBoundedCache } from '../../core/http-guard.js';
+import { fetchWithRedirectGuard, setBoundedCache } from '../../core/http-guard.js';
 
 export const MOBIL_OPERATORS = [
   'callme',
@@ -58,6 +58,17 @@ const ORIGINS: Readonly<Record<MobilOperator, string>> = Object.freeze({
   cbb: 'https://www.cbb.dk',
   telmore: 'https://www.telmore.dk',
   oister: 'https://www.oister.dk',
+});
+
+const OPERATOR_HOST_PATTERNS: Readonly<Record<MobilOperator, RegExp>> = Object.freeze({
+  callme: /^(?:www\.)?callme\.dk$/i,
+  norlys: /^(?:shop\.|www\.)?norlys\.dk$/i,
+  telenor: /^(?:www\.)?telenor\.dk$/i,
+  yousee: /^(?:www\.)?yousee\.dk$/i,
+  tre: /^(?:www\.)?3\.dk$/i,
+  cbb: /^(?:www\.)?cbb\.dk$/i,
+  telmore: /^(?:www\.)?telmore\.dk$/i,
+  oister: /^(?:www\.)?oister\.dk$/i,
 });
 
 const ACCESSORY_HINT_RE =
@@ -119,6 +130,10 @@ export function parseDkkAmount(raw: unknown): number | undefined {
     return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : undefined;
   }
   if (typeof raw !== 'string') return undefined;
+  if (/^\s*-?\d+\.\d{1,2}\s*$/.test(raw)) {
+    const n = Number.parseFloat(raw.trim());
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : undefined;
+  }
   const m = raw.match(/-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|-?\d+(?:,\d{1,2})?/);
   if (!m) return undefined;
   const normalized = m[0]!.replace(/\./g, '').replace(',', '.');
@@ -289,7 +304,10 @@ export function extractBalancedJsonObject(text: string, marker: string): Record<
         depth--;
         if (depth === 0) {
           try {
-            return JSON.parse(text.slice(start, i + 1)) as Record<string, unknown>;
+            const parsed = JSON.parse(text.slice(start, i + 1)) as unknown;
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : undefined;
           } catch {
             return undefined;
           }
@@ -321,8 +339,12 @@ export function extractDoubleEncodedJsonParse(text: string, marker: string): Rec
   try {
     // JS string literals may escape single quotes as \' which JSON.parse rejects.
     const rawLiteral = text.slice(litStart, i + 1).replace(/\\'/g, "'");
-    const unescaped = JSON.parse(rawLiteral) as string;
-    return JSON.parse(unescaped) as Record<string, unknown>;
+    const unescaped = JSON.parse(rawLiteral) as unknown;
+    if (typeof unescaped !== 'string') return undefined;
+    const parsed = JSON.parse(unescaped) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
@@ -354,7 +376,9 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
 
   let def: Record<string, unknown>;
   try {
-    def = JSON.parse(decodeHtmlEntities(defMatch[1]!)) as Record<string, unknown>;
+    const parsed = JSON.parse(decodeHtmlEntities(defMatch[1]!)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    def = parsed as Record<string, unknown>;
   } catch {
     return undefined;
   }
@@ -377,7 +401,8 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
       };
     };
   } | undefined;
-  const rows = (priceObj?.detailed?.details?.rows ?? []).flat();
+  const rawRows = Array.isArray(priceObj?.detailed?.details?.rows) ? priceObj.detailed.details.rows : [];
+  const rows = rawRows.flat().filter((r): r is { property?: string; value?: string } => Boolean(r && typeof r === 'object'));
   const detailedTotal = parseDkkAmount(priceObj?.detailed?.details?.total?.value);
 
   let defaultDevicePrice: number | undefined;
@@ -394,8 +419,11 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
   }
 
   // Check JSON-LD variants for requested storage capacity & stock
+  const defaultStorage = extractStorageLabel(displayName);
+  const defaultStorageNorm = defaultStorage ? normalizeMatchText(defaultStorage) : undefined;
+  const displayNameNorm = normalizeMatchText(displayName);
   let matchedTitle = displayName;
-  let matchedStorage = extractStorageLabel(displayName);
+  let matchedStorage = defaultStorage;
   let variantDeviceDelta = 0;
   let inStock = defaultInStock;
   let stockText = defaultStockText;
@@ -404,7 +432,9 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
   const ldMatches = [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)];
   for (const m of ldMatches) {
     try {
-      const ld = JSON.parse(m[1]!) as {
+      const parsedLd = JSON.parse(m[1]!) as unknown;
+      if (!parsedLd || typeof parsedLd !== 'object' || Array.isArray(parsedLd)) continue;
+      const ld = parsedLd as {
         '@type'?: string;
         brand?: { name?: string };
         hasVariant?: {
@@ -417,19 +447,30 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
       if (typeof ld.brand?.name === 'string') brand = ld.brand.name.trim();
       if (storageFilter && Array.isArray(ld.hasVariant)) {
         const wantNorm = normalizeMatchText(storageFilter);
-        const matchingVars = ld.hasVariant.filter((v) => {
+        const variantCapNorm = (v: { name?: string; additionalProperty?: { value?: string } }): string | undefined => {
           const cap = v.additionalProperty?.value || extractStorageLabel(v.name ?? '');
-          return cap ? normalizeMatchText(cap) === wantNorm : false;
-        });
+          return cap ? normalizeMatchText(cap) : undefined;
+        };
+        const variants = ld.hasVariant.filter((v) => Boolean(v && typeof v === 'object'));
+        const matchingVars = variants.filter((v) => variantCapNorm(v) === wantNorm);
         // Prefer an in-stock variant of the requested storage capacity
         const picked =
           matchingVars.find((v) => /InStock/i.test(v.offers?.availability ?? '') && !/NotInStock/i.test(v.offers?.availability ?? '')) ??
           matchingVars[0];
         if (picked && picked.name) {
-          const pickedPrice = parseDkkAmount(picked.offers?.price);
-          if (pickedPrice !== undefined && defaultDevicePrice !== undefined) {
-            variantDeviceDelta = pickedPrice - defaultDevicePrice;
-            defaultDevicePrice = pickedPrice;
+          const defaultVar =
+            variants.find((v) => v.name && normalizeMatchText(v.name) === displayNameNorm) ??
+            (defaultStorageNorm
+              ? variants.find((v) => variantCapNorm(v) === defaultStorageNorm && parseDkkAmount(v.offers?.price) !== undefined)
+              : undefined);
+          const resolvedDefaultStorageNorm = defaultStorageNorm ?? (defaultVar ? variantCapNorm(defaultVar) : undefined);
+          const storageDiffers = resolvedDefaultStorageNorm !== undefined && resolvedDefaultStorageNorm !== wantNorm;
+          if (storageDiffers) {
+            const pickedLdPrice = parseDkkAmount(picked.offers?.price);
+            const defaultLdPrice = parseDkkAmount(defaultVar?.offers?.price);
+            if (pickedLdPrice !== undefined && defaultLdPrice !== undefined) {
+              variantDeviceDelta = pickedLdPrice - defaultLdPrice;
+            }
           }
           matchedTitle = picked.name.trim();
           matchedStorage = extractStorageLabel(picked.name) ?? storageFilter;
@@ -440,14 +481,21 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
           }
         }
       }
+      break;
     } catch {
       // ignore invalid LD+JSON block
     }
   }
 
+  const devicePriceDkk =
+    defaultDevicePrice !== undefined
+      ? Math.max(0, Math.round((defaultDevicePrice + variantDeviceDelta) * 100) / 100)
+      : undefined;
+
   const rawSubs = Array.isArray(def.subscriptions) ? (def.subscriptions as Record<string, unknown>[]) : [];
   const planOptions: MobilPlanOption[] = [];
   for (const s of rawSubs) {
+    if (!s || typeof s !== 'object') continue;
     const rawName = typeof s.name === 'string' ? s.name.replace(/\s+/g, ' ').trim() : '';
     if (!rawName) continue;
     const binding = typeof s.bindingPeriod === 'number' && Number.isFinite(s.bindingPeriod) ? s.bindingPeriod : s.hasBindingPeriod ? 6 : 1;
@@ -464,7 +512,7 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
     const shortPlanName = rawName.split(/\s+-\s+/)[0]?.trim() || rawName;
     planOptions.push({
       planName: shortPlanName,
-      devicePriceDkk: defaultDevicePrice,
+      devicePriceDkk,
       planMonthlyDkk: promoMonthly ?? regularMonthly,
       planAfterMonthlyDkk:
         regularMonthly !== undefined && promoMonthly !== undefined && regularMonthly > promoMonthly ? regularMonthly : undefined,
@@ -485,7 +533,7 @@ export function parseCallMePdp(html: string, pageUrl: string, storageFilter?: st
     title: matchedTitle,
     brand,
     storage: matchedStorage,
-    devicePriceDkk: defaultDevicePrice,
+    devicePriceDkk,
     planName: best?.planName,
     planMonthlyDkk: best?.planMonthlyDkk,
     planAfterMonthlyDkk: best?.planAfterMonthlyDkk,
@@ -511,13 +559,15 @@ export function parseNorlysPdp(html: string, pageUrl: string, storageFilter?: st
 
   let state: { queries?: { state?: { data?: { data?: Record<string, unknown> } } }[] };
   try {
-    state = JSON.parse(m[1]!) as typeof state;
+    const parsed = JSON.parse(m[1]!) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    state = parsed as typeof state;
   } catch {
     return undefined;
   }
 
-  const root = state.queries?.[0]?.state?.data?.data;
-  if (!root) return undefined;
+  const root = Array.isArray(state.queries) ? state.queries[0]?.state?.data?.data : undefined;
+  if (!root || typeof root !== 'object') return undefined;
 
   const offerings = Array.isArray(root.offerings) ? (root.offerings as Record<string, unknown>[]) : [];
   const o0 = offerings[0];
@@ -535,25 +585,25 @@ export function parseNorlysPdp(html: string, pageUrl: string, storageFilter?: st
     };
   } | undefined;
   const po = sel?.priceOverview;
-  if (!po) return undefined;
+  if (!po || typeof po !== 'object') return undefined;
 
   const baseMin = parseDkkAmount(po.minimumPrice?.value);
   if (baseMin === undefined || baseMin <= 0) return undefined;
 
   const basePrice = parseDkkAmount(po.basePrice?.value);
   const discountTotal = parseDkkAmount(po.discountTotal?.value);
-  const hwFee = po.hardwareFees?.[0];
+  const hwFee = Array.isArray(po.hardwareFees) ? po.hardwareFees[0] : undefined;
   const defaultDevicePrice =
     parseDkkAmount(hwFee?.totalPrice?.value) ??
     (basePrice !== undefined && discountTotal !== undefined ? Math.max(0, basePrice - discountTotal) : undefined);
 
-  const sub0 = po.subscriptions?.[0];
+  const sub0 = Array.isArray(po.subscriptions) ? po.subscriptions[0] : undefined;
   const planMonthly = parseDkkAmount(sub0?.monthlyPrice?.value) ?? parseDkkAmount(po.monthlySubscriptionTotal?.value);
   const bindingMonths = typeof sub0?.bindingPeriod === 'number' ? sub0.bindingPeriod : 6;
   const planName = typeof sub0?.name === 'string' ? sub0.name.trim() : undefined;
 
   const sumFees = (arr?: { totalPrice?: { value?: number } }[]): number =>
-    (arr ?? []).reduce((acc, item) => acc + (parseDkkAmount(item.totalPrice?.value) ?? 0), 0);
+    Array.isArray(arr) ? arr.reduce((acc, item) => acc + (parseDkkAmount(item?.totalPrice?.value) ?? 0), 0) : 0;
   const feesDkk = sumFees(po.shippingFees) + sumFees(po.activationFees) + sumFees(po.paymentFees);
 
   const hwLabel = typeof hwFee?.name === 'string' ? hwFee.name.replace(/\s+betal her og nu$/i, '').trim() : undefined;
@@ -645,14 +695,17 @@ export function parseTelenorCatalog(html: string): CatalogLink[] {
   const scripts = [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)];
   for (const m of scripts) {
     try {
-      const ld = JSON.parse(m[1]!) as {
+      const parsed = JSON.parse(m[1]!) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const ld = parsed as {
         mainEntity?: { itemListElement?: { name?: string; Url?: string; url?: string; '@id'?: string }[] };
       };
       const items = ld.mainEntity?.itemListElement;
       if (!Array.isArray(items)) continue;
       for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
         const rawUrl = item.Url || item.url || item['@id'];
-        const name = item.name?.trim();
+        const name = typeof item.name === 'string' ? item.name.trim() : '';
         if (!rawUrl || !name) continue;
         const resolved = resolveOperatorUrl(ORIGINS.telenor, rawUrl);
         if (!resolved || seen.has(resolved)) continue;
@@ -703,9 +756,9 @@ export function parseTelenorPdp(html: string, pageUrl: string, storageFilter?: s
     try {
       const parsed = JSON.parse(body) as unknown;
       if (Array.isArray(parsed) && parsed.length > 0 && typeof (parsed[0] as Record<string, unknown>)?.deviceName === 'string' && (parsed[0] as Record<string, unknown>)?.prices) {
-        priceEntries = parsed as typeof priceEntries;
+        priceEntries = parsed.filter((e) => Boolean(e && typeof e === 'object')) as typeof priceEntries;
       } else if (!Array.isArray(parsed) && parsed && typeof parsed === 'object' && Array.isArray((parsed as { subscriptions?: unknown }).subscriptions)) {
-        const subs = (parsed as { subscriptions: Record<string, unknown>[] }).subscriptions;
+        const subs = (parsed as { subscriptions: Record<string, unknown>[] }).subscriptions.filter((s) => Boolean(s && typeof s === 'object'));
         if (subs[0] && Array.isArray(subs[0].atlSubscriptionGroups)) {
           subEntries = subs as typeof subEntries;
         }
@@ -746,12 +799,14 @@ export function parseTelenorPdp(html: string, pageUrl: string, storageFilter?: s
   // Evaluate all standard ("Til alle") plans on the PDP to find the true lowest minimum total!
   const matchedSubEntry = subEntries.find((s) => s.identifyCode === pickedPrice!.identifyCode) ?? subEntries[0];
   const planOptions: MobilPlanOption[] = [];
-  if (matchedSubEntry?.atlSubscriptionGroups && cashPrice !== undefined) {
-    const allGroups = matchedSubEntry.atlSubscriptionGroups;
+  if (Array.isArray(matchedSubEntry?.atlSubscriptionGroups) && cashPrice !== undefined) {
+    const allGroups = matchedSubEntry.atlSubscriptionGroups.filter((g) => Boolean(g && typeof g === 'object'));
     const adultGroups = allGroups.filter((g) => !/børn|unge|u13|u24/i.test(g.groupName ?? ''));
     const groupsToUse = adultGroups.length > 0 ? adultGroups : allGroups;
     for (const grp of groupsToUse) {
-      for (const vm of grp.subscriptionVms ?? []) {
+      const vms = Array.isArray(grp.subscriptionVms) ? grp.subscriptionVms : [];
+      for (const vm of vms) {
+        if (!vm || typeof vm !== 'object') continue;
         const planName = `${vm.subscriptionNameHeader ?? ''} ${vm.subscriptionNameBody ?? ''}`.replace(/\s+/g, ' ').trim();
         const monthly = parseDkkAmount(vm.subscriptionDiscountedPrice) ?? parseDkkAmount(vm.subscriptionPrice);
         const discount = Math.abs(parseDkkAmount(vm.discountWithSubscription) ?? 0);
@@ -811,6 +866,7 @@ export function parseYouSeeCatalog(html: string): MobilOperatorOffer[] {
 
   const out: MobilOperatorOffer[] = [];
   for (const raw of data.products as Record<string, unknown>[]) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const name = typeof raw.name === 'string' ? raw.name.trim() : '';
     const displayName = typeof raw.originalOfferingDisplayName === 'string' ? raw.originalOfferingDisplayName.trim() : name;
     const brand = typeof raw.brand === 'string' ? raw.brand.trim() : undefined;
@@ -819,7 +875,7 @@ export function parseYouSeeCatalog(html: string): MobilOperatorOffer[] {
 
     const planObj = raw.plan as { id?: string; name?: string } | undefined;
     const matrix = raw.pricingMatrix as Record<string, Record<string, Record<string, unknown>>> | undefined;
-    if (!matrix) continue;
+    if (!matrix || typeof matrix !== 'object' || Array.isArray(matrix)) continue;
 
     const cashEntry = matrix.null?.null as { device?: { nrc?: { value?: number } } } | undefined;
     const cashPriceDkk = parseDkkAmount(cashEntry?.device?.nrc?.value);
@@ -827,7 +883,7 @@ export function parseYouSeeCatalog(html: string): MobilOperatorOffer[] {
     // Inspect all plan entries in pricingMatrix to pick the lowest minimum total
     const planOptions: MobilPlanOption[] = [];
     for (const [planId, installments] of Object.entries(matrix)) {
-      if (planId === 'null' || !installments) continue;
+      if (planId === 'null' || !installments || typeof installments !== 'object' || Array.isArray(installments)) continue;
       const entry = (installments.null ?? Object.values(installments)[0]) as {
         device?: { nrc?: { value?: number; discount?: number; valueWithoutDiscount?: number } };
         plan?: { mrc?: { value?: number }; mrcs?: number[] };
@@ -835,7 +891,7 @@ export function parseYouSeeCatalog(html: string): MobilOperatorOffer[] {
         minPrice?: number;
         commitmentPeriod?: number;
       } | undefined;
-      if (!entry) continue;
+      if (!entry || typeof entry !== 'object') continue;
       const minPrice = parseDkkAmount(entry.minPrice);
       if (minPrice === undefined || minPrice <= 0) continue;
       const devPrice = parseDkkAmount(entry.device?.nrc?.value);
@@ -908,12 +964,16 @@ export function parseTreCatalog(html: string): MobilOperatorOffer[] {
     if (!name || !slug || seenSlugs.has(slug)) continue;
     seenSlugs.add(slug);
 
-    const vRef = dev.variants?.[0]?.__ref;
-    const variant = vRef ? (state[vRef] as { size?: string; color?: string; offering?: { __ref?: string } } | undefined) : undefined;
+    const vRef = Array.isArray(dev.variants) ? dev.variants[0]?.__ref : undefined;
+    const variant =
+      vRef && Object.hasOwn(state, vRef)
+        ? (state[vRef] as { size?: string; color?: string; offering?: { __ref?: string } } | undefined)
+        : undefined;
     const oRef = variant?.offering?.__ref;
-    const offering = oRef
-      ? (state[oRef] as { price?: { sellingPrice?: number; minimumPrice?: number; reductionAmount?: number } } | undefined)
-      : undefined;
+    const offering =
+      oRef && Object.hasOwn(state, oRef)
+        ? (state[oRef] as { price?: { sellingPrice?: number; minimumPrice?: number; reductionAmount?: number } } | undefined)
+        : undefined;
 
     const sellingPrice = parseDkkAmount(offering?.price?.sellingPrice);
     const minimumPrice = parseDkkAmount(offering?.price?.minimumPrice);
@@ -1158,7 +1218,10 @@ export class MobilPriserClient {
 
     const promise = (async () => {
       const value = await loader();
-      setBoundedCache(this.cache, key, { at: Date.now(), ttlMs, value }, CACHE_MAX);
+      const isEmpty = (Array.isArray(value) && value.length === 0) || (typeof value === 'string' && value.trim().length === 0);
+      if (!isEmpty) {
+        setBoundedCache(this.cache, key, { at: Date.now(), ttlMs, value }, CACHE_MAX);
+      }
       return value;
     })();
     this.inflight.set(key, promise);
@@ -1169,16 +1232,28 @@ export class MobilPriserClient {
     }
   }
 
-  private async fetchHtml(url: string, label: string): Promise<string> {
-    const res = await this.fetchImpl(url, {
-      headers: {
-        'user-agent': UA,
-        accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-        'accept-language': 'da-DK,da;q=0.9,en;q=0.5',
+  private async fetchHtml(url: string, operator: MobilOperator): Promise<string> {
+    const label = MOBIL_OPERATOR_LABELS[operator];
+    const { res } = await fetchWithRedirectGuard(
+      this.fetchImpl,
+      url,
+      {
+        headers: {
+          'user-agent': UA,
+          accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          'accept-language': 'da-DK,da;q=0.9,en;q=0.5',
+        },
       },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`${label} answered HTTP ${res.status}`);
+      {
+        allowedHostPattern: OPERATOR_HOST_PATTERNS[operator],
+        label,
+        timeoutMs: TIMEOUT_MS,
+      },
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`${label} answered HTTP ${res.status}`);
+    }
     return res.text();
   }
 
@@ -1186,65 +1261,65 @@ export class MobilPriserClient {
     switch (operator) {
       case 'callme': {
         const links = await this.cached('cat:callme', CATALOG_CACHE_TTL_MS, async () =>
-          parseCallMeCatalog(await this.fetchHtml(`${ORIGINS.callme}/webshop/mobiler/`, 'Call me')),
+          parseCallMeCatalog(await this.fetchHtml(`${ORIGINS.callme}/webshop/mobiler/`, 'callme')),
         );
         const match = pickBestCatalogMatch(links, query, storageFilter);
         if (!match) return undefined;
-        const html = await this.cached(`pdp:callme:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'Call me'));
+        const html = await this.cached(`pdp:callme:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'callme'));
         return parseCallMePdp(html, match.url, storageFilter);
       }
 
       case 'norlys': {
         const links = await this.cached('cat:norlys', CATALOG_CACHE_TTL_MS, async () =>
-          parseNorlysCatalog(await this.fetchHtml(`${ORIGINS.norlys}/privat/webshop/mobiler/`, 'Norlys')),
+          parseNorlysCatalog(await this.fetchHtml(`${ORIGINS.norlys}/privat/webshop/mobiler/`, 'norlys')),
         );
         const match = pickBestCatalogMatch(links, query, storageFilter);
         if (!match) return undefined;
-        const html = await this.cached(`pdp:norlys:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'Norlys'));
+        const html = await this.cached(`pdp:norlys:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'norlys'));
         return parseNorlysPdp(html, match.url, storageFilter);
       }
 
       case 'telenor': {
         const links = await this.cached('cat:telenor', CATALOG_CACHE_TTL_MS, async () =>
-          parseTelenorCatalog(await this.fetchHtml(`${ORIGINS.telenor}/shop/mobiler/`, 'Telenor')),
+          parseTelenorCatalog(await this.fetchHtml(`${ORIGINS.telenor}/shop/mobiler/`, 'telenor')),
         );
         const match = pickBestCatalogMatch(links, query, storageFilter);
         if (!match) return undefined;
-        const html = await this.cached(`pdp:telenor:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'Telenor'));
+        const html = await this.cached(`pdp:telenor:${match.url}`, PDP_CACHE_TTL_MS, () => this.fetchHtml(match.url, 'telenor'));
         return parseTelenorPdp(html, match.url, storageFilter);
       }
 
       case 'yousee': {
         const items = await this.cached('cat:yousee', CATALOG_CACHE_TTL_MS, async () =>
-          parseYouSeeCatalog(await this.fetchHtml(`${ORIGINS.yousee}/shop/mobiltelefoner`, 'YouSee')),
+          parseYouSeeCatalog(await this.fetchHtml(`${ORIGINS.yousee}/shop/mobiltelefoner`, 'yousee')),
         );
         return pickBestCatalogMatch(items, query, storageFilter);
       }
 
       case 'tre': {
         const items = await this.cached('cat:tre', CATALOG_CACHE_TTL_MS, async () =>
-          parseTreCatalog(await this.fetchHtml(`${ORIGINS.tre}/shop/mobiler/`, '3')),
+          parseTreCatalog(await this.fetchHtml(`${ORIGINS.tre}/shop/mobiler/`, 'tre')),
         );
         return pickBestCatalogMatch(items, query, storageFilter);
       }
 
       case 'cbb': {
         const items = await this.cached('cat:cbb', CATALOG_CACHE_TTL_MS, async () =>
-          parseCbbCatalog(await this.fetchHtml(`${ORIGINS.cbb}/shop/mobiltelefoner/`, 'CBB Mobil')),
+          parseCbbCatalog(await this.fetchHtml(`${ORIGINS.cbb}/shop/mobiltelefoner/`, 'cbb')),
         );
         return pickBestCatalogMatch(items, query, storageFilter);
       }
 
       case 'telmore': {
         const items = await this.cached('cat:telmore', CATALOG_CACHE_TTL_MS, async () =>
-          parseTelmoreCatalog(await this.fetchHtml(`${ORIGINS.telmore}/shop/mobiltelefoner`, 'Telmore')),
+          parseTelmoreCatalog(await this.fetchHtml(`${ORIGINS.telmore}/shop/mobiltelefoner`, 'telmore')),
         );
         return pickBestCatalogMatch(items, query, storageFilter);
       }
 
       case 'oister': {
         const items = await this.cached('cat:oister', CATALOG_CACHE_TTL_MS, async () =>
-          parseOisterCatalog(await this.fetchHtml(`${ORIGINS.oister}/mobiler/`, 'OiSTER')),
+          parseOisterCatalog(await this.fetchHtml(`${ORIGINS.oister}/mobiler/`, 'oister')),
         );
         return pickBestCatalogMatch(items, query, storageFilter);
       }

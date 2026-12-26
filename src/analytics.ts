@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readTextBounded } from './core/http-guard.js';
 
 export interface ManoAnalyticsConfig {
   hubUrl: string;
@@ -25,6 +26,7 @@ export interface ManoAnalyticsProxy {
     props?: Record<string, string | number | boolean | null>;
     visitorKey?: string | null;
   }): void;
+  getDroppedServerEvents(): number;
 }
 
 const MAX_PROXY_BODY_BYTES = 16 * 1024;
@@ -32,7 +34,9 @@ const MAX_SCRIPT_BYTES = 64 * 1024;
 const SCRIPT_CACHE_TTL_MS = 3_600_000;
 const FORWARD_TIMEOUT_MS = 2_000;
 const SCRIPT_TIMEOUT_MS = 3_000;
+const MAX_INFLIGHT_SERVER_EVENTS = 16;
 const EVENT_NAME_RE = /^[a-z][a-z0-9_.:-]{0,63}$/;
+const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeProps(raw: unknown): Record<string, string | number | boolean | null> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -41,7 +45,7 @@ function sanitizeProps(raw: unknown): Record<string, string | number | boolean |
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (count >= 12) break;
     const key = k.trim().slice(0, 48);
-    if (!key) continue;
+    if (!key || FORBIDDEN_PROP_KEYS.has(key)) continue;
     if (typeof v === 'string') {
       out[key] = v.slice(0, 120);
       count += 1;
@@ -103,6 +107,7 @@ function readSmallBody(req: IncomingMessage, maxBytes: number): Promise<string |
       chunks.push(buf);
     });
     req.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
+    req.once('close', () => finish(null));
     req.on('error', () => finish(null));
   });
 }
@@ -129,30 +134,45 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
   const fetchImpl = config?.fetchImpl ?? fetch;
 
   let cachedScript: { body: string; at: number } | null = null;
+  let inflightScript: Promise<void> | null = null;
+  let inflightServerEvents = 0;
+  let droppedServerEvents = 0;
 
   async function serveScript(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const isHead = (req.method ?? 'GET').toUpperCase() === 'HEAD';
     if (!enabled) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-      res.end();
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end();
+      }
       return;
     }
     const now = Date.now();
     if (!cachedScript || now - cachedScript.at > SCRIPT_CACHE_TTL_MS) {
-      try {
-        const upstream = await fetchImpl(`${hubUrl}/v1/a.js`, {
-          signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS),
-        });
-        if (upstream.ok) {
-          const text = await upstream.text();
-          if (text.length > 0 && text.length <= MAX_SCRIPT_BYTES) {
-            cachedScript = { body: text, at: now };
+      if (!inflightScript) {
+        inflightScript = (async () => {
+          try {
+            const upstream = await fetchImpl(`${hubUrl}/v1/a.js`, {
+              signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS),
+            });
+            if (upstream.ok) {
+              const text = await readTextBounded(upstream, MAX_SCRIPT_BYTES, 'analytics script');
+              if (text.length > 0 && text.length <= MAX_SCRIPT_BYTES) {
+                cachedScript = { body: text, at: Date.now() };
+              }
+            } else {
+              await upstream.body?.cancel().catch(() => undefined);
+            }
+          } catch {
+            // Keep serving stale cached script if Hub is restarting
           }
-        }
-      } catch {
-        // Keep serving stale cached script if Hub is restarting
+        })().finally(() => {
+          inflightScript = null;
+        });
       }
+      await inflightScript;
     }
+    if (res.headersSent || res.writableEnded || res.destroyed) return;
     if (!cachedScript) {
       res.writeHead(503, {
         'content-type': 'application/javascript; charset=utf-8',
@@ -176,8 +196,10 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
     clientIp: string | null,
   ): Promise<void> {
     const done = () => {
-      res.writeHead(202, { 'cache-control': 'no-store' });
-      res.end();
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        res.writeHead(202, { 'cache-control': 'no-store' });
+        res.end();
+      }
     };
     if (!enabled) {
       done();
@@ -251,12 +273,13 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
     if (ua) headers['x-mano-client-ua'] = ua.slice(0, 512);
 
     try {
-      await fetchImpl(`${hubUrl}/v1/track`, {
+      const upstream = await fetchImpl(`${hubUrl}/v1/track`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ events }),
         signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
       });
+      await upstream.body?.cancel().catch(() => undefined);
     } catch {
       // Fail-safe: analytics must never break the application
     }
@@ -272,6 +295,10 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
     if (!enabled) return;
     const name = input.name.trim().toLowerCase();
     if (!EVENT_NAME_RE.test(name)) return;
+    if (inflightServerEvents >= MAX_INFLIGHT_SERVER_EVENTS) {
+      droppedServerEvents += 1;
+      return;
+    }
     const path = typeof input.path === 'string' ? input.path.split('?')[0]!.slice(0, 512) : null;
     const payload = {
       events: [
@@ -285,6 +312,7 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
         },
       ],
     };
+    inflightServerEvents += 1;
     void fetchImpl(`${hubUrl}/v1/track`, {
       method: 'POST',
       headers: {
@@ -293,9 +321,15 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
-    }).catch(() => {
-      // Fail-safe: analytics must never surface errors to users
-    });
+    })
+      .then((upstream) => upstream.body?.cancel().catch(() => undefined))
+      .catch(() => {
+        // Fail-safe: analytics must never surface errors to users
+        droppedServerEvents += 1;
+      })
+      .finally(() => {
+        inflightServerEvents = Math.max(0, inflightServerEvents - 1);
+      });
   }
 
   return {
@@ -303,5 +337,6 @@ export function createManoAnalyticsProxy(config?: ManoAnalyticsConfig | null): M
     serveScript,
     handleTrack,
     trackServerEvent,
+    getDroppedServerEvents: () => droppedServerEvents,
   };
 }

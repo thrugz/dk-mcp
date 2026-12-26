@@ -25,23 +25,47 @@ export function isoWeekNumber(date: Date = new Date()): { year: number; week: nu
   return { year: d.getUTCFullYear(), week };
 }
 
+const CACHE_TTL_MS = 24 * 60 * 60_000;
+const MIN_YEAR = 1900;
+const MAX_YEAR = 2100;
+
 export class KalenderClient {
-  private cache = new Map<number, DkHoliday[]>();
+  private cache = new Map<number, { at: number; list: DkHoliday[] }>();
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async holidays(year: number): Promise<DkHoliday[]> {
+    if (!Number.isInteger(year) || year < MIN_YEAR || year > MAX_YEAR) {
+      throw new Error(`Invalid year: ${year}. Expected an integer between ${MIN_YEAR} and ${MAX_YEAR}.`);
+    }
     const hit = this.cache.get(year);
-    if (hit) return hit;
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.list;
     const res = await this.fetchImpl(`https://date.nager.at/api/v3/PublicHolidays/${year}/DK`, {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Holiday API answered HTTP ${res.status}`);
-    if (res.status === 204) return [];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Holiday API answered HTTP ${res.status}`);
+    }
+    if (res.status === 204) {
+      await res.body?.cancel().catch(() => undefined);
+      return [];
+    }
     const parsed = (await res.json()) as unknown;
-    const list = Array.isArray(parsed) ? (parsed as DkHoliday[]) : [];
-    setBoundedCache(this.cache, year, list, 32);
+    if (!Array.isArray(parsed)) return [];
+    const list = parsed.filter(
+      (h): h is DkHoliday =>
+        Boolean(
+          h &&
+            typeof h === 'object' &&
+            typeof (h as DkHoliday).date === 'string' &&
+            typeof (h as DkHoliday).localName === 'string',
+        ),
+    );
+    if (list.length > 0) {
+      setBoundedCache(this.cache, year, { at: Date.now(), list }, 32);
+    }
     return list;
   }
 }

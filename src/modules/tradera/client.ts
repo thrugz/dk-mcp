@@ -14,6 +14,7 @@ import { assertHttpsAllowedHost, setBoundedCache } from '../../core/http-guard.j
 const TRADERA_API_BASE = 'https://api.tradera.com/v4';
 const TRADERA_WEB_BASE = 'https://www.tradera.com';
 const TRADERA_HOST_RE = /(^|\.)tradera\.com$/i;
+const TRADERA_IMAGE_HOST_RE = /(^|\.)tradera\.(?:com|net)$/i;
 
 const SEARCH_CACHE_TTL_MS = 3 * 60_000;
 const ITEM_CACHE_TTL_MS = 5 * 60_000;
@@ -194,6 +195,27 @@ export function parseTraderaItemId(idOrUrl: string | number): number {
     );
   }
   return Number(m[1]);
+}
+
+/** Validate an untrusted Tradera listing URL via strict HTTPS + allowlisted host check. */
+export function sanitizeTraderaUrl(rawUrl: string | undefined, fallback?: string): string | undefined {
+  if (rawUrl) {
+    try {
+      return assertHttpsAllowedHost(rawUrl, TRADERA_HOST_RE, 'Tradera').href;
+    } catch {
+      // fall through to safe fallback
+    }
+  }
+  return fallback;
+}
+
+function sanitizeTraderaImageUrl(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    return assertHttpsAllowedHost(rawUrl, TRADERA_IMAGE_HOST_RE, 'Tradera image').href;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -457,10 +479,7 @@ export class TraderaClient {
       if (!id || !title) continue;
 
       const rawUrl = asString(r.itemUrl);
-      const url =
-        rawUrl && /^https:\/\/(?:[^/]+\.)?tradera\.com\//i.test(rawUrl)
-          ? rawUrl
-          : `${TRADERA_WEB_BASE}/item/${id}`;
+      const url = sanitizeTraderaUrl(rawUrl, `${TRADERA_WEB_BASE}/item/${id}`)!;
 
       const maxBidSek = specifiedNumber(r, 'maxBid');
       const buyItNowSek = specifiedNumber(r, 'buyItNowPrice');
@@ -478,7 +497,7 @@ export class TraderaClient {
         endDate: normalizeTraderaTimestamp(r.endDate),
         sellerAlias: asString(r.sellerAlias),
         sellerRating: asNumber(r.sellerDsrAverage),
-        thumbnailUrl: asString(r.thumbnailLink),
+        thumbnailUrl: sanitizeTraderaImageUrl(asString(r.thumbnailLink)),
         hasBids: typeof r.hasBids === 'boolean' ? r.hasBids : undefined,
         isEnded: typeof r.isEnded === 'boolean' ? r.isEnded : undefined,
       });
@@ -509,10 +528,7 @@ export class TraderaClient {
 
     const seller = asRecord(obj.seller);
     const rawUrl = asString(obj.itemLink) ?? asString(obj.itemUrl);
-    const url =
-      rawUrl && /^https:\/\/(?:[^/]+\.)?tradera\.com\//i.test(rawUrl)
-        ? rawUrl
-        : `${TRADERA_WEB_BASE}/item/${id}`;
+    const url = sanitizeTraderaUrl(rawUrl, `${TRADERA_WEB_BASE}/item/${id}`)!;
 
     const imageUrls: string[] = [];
     const rawImages = Array.isArray(obj.imageLinks)
@@ -521,13 +537,12 @@ export class TraderaClient {
         ? obj.detailedImageLinks
         : [];
     for (const img of rawImages) {
-      if (typeof img === 'string' && img.startsWith('https://')) {
-        imageUrls.push(img);
-      } else {
-        const imgObj = asRecord(img);
-        const u = asString(imgObj?.url) ?? asString(imgObj?.link);
-        if (u?.startsWith('https://')) imageUrls.push(u);
-      }
+      const candidate =
+        typeof img === 'string'
+          ? img
+          : asString(asRecord(img)?.url) ?? asString(asRecord(img)?.link);
+      const safeImg = sanitizeTraderaImageUrl(candidate);
+      if (safeImg) imageUrls.push(safeImg);
       if (imageUrls.length >= 10) break;
     }
 
@@ -650,12 +665,7 @@ export class TraderaClient {
       if (!title || finalPriceSek === undefined || finalPriceSek <= 0) continue;
       const id = asNumber(r.itemId) ?? asNumber(r.id);
       const rawUrl = asString(r.itemUrl) ?? asString(r.url);
-      const url =
-        rawUrl && /^https:\/\/(?:[^/]+\.)?tradera\.com\//i.test(rawUrl)
-          ? rawUrl
-          : id
-            ? `${TRADERA_WEB_BASE}/item/${id}`
-            : undefined;
+      const url = sanitizeTraderaUrl(rawUrl, id ? `${TRADERA_WEB_BASE}/item/${id}` : undefined);
       allParsed.push({
         id,
         title,
@@ -665,7 +675,7 @@ export class TraderaClient {
         itemType: asString(r.itemType),
         condition: asString(r.condition),
         endDate: normalizeTraderaTimestamp(r.endDate ?? r.soldAt),
-        imageUrl: asString(r.imageUrl) ?? asString(r.thumbnailUrl),
+        imageUrl: sanitizeTraderaImageUrl(asString(r.imageUrl) ?? asString(r.thumbnailUrl)),
       });
     }
 
@@ -720,7 +730,8 @@ export class TraderaClient {
           ? (asRecord(raw)!.categories as unknown[])
           : [];
       nodes = [];
-      const walk = (arr: unknown[], trail: string[]) => {
+      const walk = (arr: unknown[], trail: string[], depth: number) => {
+        if (depth > 32) return;
         for (const item of arr) {
           const r = asRecord(item);
           if (!r) continue;
@@ -739,11 +750,13 @@ export class TraderaClient {
             path: nextTrail.join(' > '),
             isLeaf: children.length === 0,
           });
-          if (children.length) walk(children, nextTrail);
+          if (children.length) walk(children, nextTrail, depth + 1);
         }
       };
-      walk(rootList, []);
-      this.categoriesCache = { at: Date.now(), value: nodes };
+      walk(rootList, [], 0);
+      if (nodes.length > 0) {
+        this.categoriesCache = { at: Date.now(), value: nodes };
+      }
     }
 
     const q = filterQuery?.trim().toLowerCase();

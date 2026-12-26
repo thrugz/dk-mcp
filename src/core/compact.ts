@@ -82,6 +82,10 @@ const MODULE_KEYWORDS: Readonly<Record<string, readonly string[]>> = Object.free
   aula: ['aula', 'skole', 'daginstitution', 'barn', 'ugeplan', 'lektier', 'besked', 'syg', 'hentetid', 'school'],
   holdsport: ['holdsport', 'sport', 'træning', 'kamp', 'hold', 'tilmeld', 'rsvp', 'team'],
   nemlig: ['nemlig', 'kurv', 'basket', 'dagligvarer', 'groceries', 'økologisk'],
+  theta: ['theta', 'fællesskab', 'forening', 'community', 'groups', 'gruppe', 'event', 'begivenhed', 'rsvp', 'opslag', 'dm'],
+  oase: ['oase', 'rum', 'space', 'krypteret', 'encrypted', 'afstemning', 'poll', 'opgave', 'task', 'chat', 'besked', 'gruppe'],
+  tradera: ['tradera', 'sverige', 'sweden', 'svensk', 'auktion', 'brugt', 'secondhand', 'sek', 'vintage', 'retro', 'solgt'],
+  facebook: ['facebook', 'fb', 'marketplace', 'brugt', 'secondhand', 'annonce', 'listing', 'messenger', 'indbakke', 'inbox', 'sælg'],
   dk: ['status', 'services', 'overview', 'config'],
 });
 
@@ -89,9 +93,20 @@ export function inferModuleFromToolName(name: string): string {
   if (Object.prototype.hasOwnProperty.call(PUBLIC_TOOL_TO_MODULE, name)) {
     return PUBLIC_TOOL_TO_MODULE[name]!;
   }
-  if (name === 'dk_status') return 'dk';
+  if (name === 'dk_status' || name === 'dk_modules') return 'dk';
   const prefix = name.split('_')[0] ?? 'dk';
-  if (prefix === 'dba' || prefix === 'bank' || prefix === 'aula' || prefix === 'holdsport' || prefix === 'nemlig') {
+  if (prefix === 'fb') return 'facebook';
+  if (
+    prefix === 'dba' ||
+    prefix === 'bank' ||
+    prefix === 'aula' ||
+    prefix === 'holdsport' ||
+    prefix === 'nemlig' ||
+    prefix === 'theta' ||
+    prefix === 'oase' ||
+    prefix === 'tradera' ||
+    prefix === 'facebook'
+  ) {
     return prefix;
   }
   return prefix;
@@ -172,7 +187,9 @@ export function searchCompactCatalog(
       const nameLow = entry.name.toLowerCase();
       const modLow = entry.module.toLowerCase();
       const hay = normalizeQuery(`${entry.name} ${entry.module} ${entry.title ?? ''} ${entry.description}`);
-      const kws = (MODULE_KEYWORDS[entry.module] ?? []).map((k) => normalizeQuery(k));
+      const kws = ((Object.hasOwn(MODULE_KEYWORDS, entry.module) ? MODULE_KEYWORDS[entry.module] : undefined) ?? []).map((k) =>
+        normalizeQuery(k),
+      );
       let score = 0;
       for (const { tok, rawTok } of tokenPairs) {
         if (nameLow === rawTok || nameLow === tok) score += 20;

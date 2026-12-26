@@ -7,6 +7,7 @@
 
 import { HttpClient, type HttpResponse } from '../../auth/http.js';
 import { AulaError } from '../../errors.js';
+import { redact } from '../../log.js';
 import type { AulaClient } from '../client.js';
 import type { Child, Family } from '../family.js';
 
@@ -55,6 +56,20 @@ export interface Vendor {
 
 export class VendorError extends AulaError {}
 
+/** Strip query string and fragment from a redirect Location header before putting it in an error message. */
+export function stripLocationQuery(location: string | null): string {
+  if (!location) return 'a login page';
+  try {
+    const u = new URL(location, 'https://placeholder.invalid');
+    if (u.origin === 'https://placeholder.invalid') {
+      return redact(u.pathname);
+    }
+    return redact(`${u.origin}${u.pathname}`);
+  } catch {
+    return redact(location.split(/[?#]/)[0] || 'a login page');
+  }
+}
+
 /**
  * Widget tokens, cached for 50 s (they are short lived) and shared between
  * concurrent calls. `withToken` retries once with a fresh token when the
@@ -76,7 +91,9 @@ export class WidgetTokens {
       return t.replace(/^Bearer\s+/i, '');
     });
     this.cache.set(widgetId, { until: Date.now() + 50_000, token });
-    token.catch(() => this.cache.delete(widgetId));
+    token.catch(() => {
+      if (this.cache.get(widgetId)?.token === token) this.cache.delete(widgetId);
+    });
     return token;
   }
 
@@ -94,7 +111,9 @@ export function tokenExpired(res: HttpResponse): boolean {
 
 /** Parse vendor JSON, turning HTML error pages and bad statuses into a clear error. */
 export function vendorJson<T>(name: string, res: HttpResponse): T {
-  if (res.status >= 300 && res.status < 400) throw new VendorError(`${name} redirected to ${res.headers.get('location') ?? 'a login page'} (session not accepted).`);
+  if (res.status >= 300 && res.status < 400) {
+    throw new VendorError(redact(`${name} redirected to ${stripLocationQuery(res.headers.get('location'))} (session not accepted).`));
+  }
   if (res.status !== 200) throw new VendorError(`${name} answered HTTP ${res.status}.`);
   try {
     return JSON.parse(res.body) as T;

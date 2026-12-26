@@ -15,6 +15,8 @@ export function registerStatstidendeTools(server: McpServer, client: Statstidend
       inputSchema: {
         queryHint: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe('Optional company name, CVR, or topic to generate a direct Statstidende search link alongside today’s edition'),
       },
@@ -57,7 +59,12 @@ export function registerStatstidendeTools(server: McpServer, client: Statstidend
       description:
         'List or filter official Statstidende rubrikker (sections) and legal notice types (e.g. "konkurs", "tvangsauktion", "proklama", "fusion", "gældssanering").',
       inputSchema: {
-        filter: z.string().optional().describe('Optional Danish keyword filter, e.g. "konkurs", "tvangsauktion", "proklama"'),
+        filter: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional Danish keyword filter, e.g. "konkurs", "tvangsauktion", "proklama"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

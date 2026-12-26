@@ -54,6 +54,8 @@ export function buildServerEntry(opts: {
   return entry;
 }
 
+const MANAGED_ENV_KEYS = new Set(['DK_SERVICES', 'DK_MODE', 'DK_ENABLE_WRITE']);
+
 export function mergeDesktopConfig(existingText: string | undefined, entry: McpServerEntry): string {
   let config: Record<string, unknown> = {};
   if (existingText && existingText.trim()) {
@@ -63,8 +65,32 @@ export function mergeDesktopConfig(existingText: string | undefined, entry: McpS
     }
     config = parsed as Record<string, unknown>;
   }
-  const servers = config.mcpServers && typeof config.mcpServers === 'object' ? { ...(config.mcpServers as Record<string, unknown>) } : {};
-  servers.dk = entry;
+  const servers =
+    config.mcpServers && typeof config.mcpServers === 'object' && !Array.isArray(config.mcpServers)
+      ? { ...(config.mcpServers as Record<string, unknown>) }
+      : {};
+  const existingDk = servers.dk;
+  const preservedEnv: Record<string, string> = {};
+  if (existingDk && typeof existingDk === 'object' && !Array.isArray(existingDk)) {
+    const rawEnv = (existingDk as { env?: unknown }).env;
+    if (rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv)) {
+      for (const [k, v] of Object.entries(rawEnv as Record<string, unknown>)) {
+        if (!MANAGED_ENV_KEYS.has(k) && typeof v === 'string') {
+          preservedEnv[k] = v;
+        }
+      }
+    }
+  }
+  const mergedEnv: Record<string, string> = {
+    ...preservedEnv,
+    ...(entry.env ?? {}),
+  };
+  const mergedEntry: McpServerEntry = {
+    command: entry.command,
+    args: entry.args,
+    ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+  };
+  servers.dk = mergedEntry;
   return `${JSON.stringify({ ...config, mcpServers: servers }, null, 2)}\n`;
 }
 

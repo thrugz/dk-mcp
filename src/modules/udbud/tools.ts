@@ -13,8 +13,18 @@ export function registerUdbudTools(server: McpServer, client: UdbudClient = new 
       description:
         'Search active and recent Danish public procurement tenders from Danish municipalities, regions, state agencies, and utilities via the official EU TED API (`buyer-country=DNK`), with direct links to TED & udbud.dk.',
       inputSchema: {
-        query: z.string().optional().describe('Keyword or sector — e.g. "software", "AI", "konsulent", "byggeri", "rengøring", "cybersikkerhed"'),
-        buyer: z.string().optional().describe('Optional Danish contracting authority, e.g. "Københavns Kommune", "Region Hovedstaden", "SKI"'),
+        query: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Keyword or sector — e.g. "software", "AI", "konsulent", "byggeri", "rengøring", "cybersikkerhed"'),
+        buyer: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional Danish contracting authority, e.g. "Københavns Kommune", "Region Hovedstaden", "SKI"'),
         activeOnly: z.boolean().default(true).describe('Only return active/open tenders (default true)'),
         limit: z.number().int().min(1).max(25).default(10),
       },

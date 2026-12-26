@@ -11,6 +11,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
   ALL_SERVICES,
+  DEFAULT_SERVICES,
   isPersonalServiceConfigured,
   isWriteEnabled,
   parseEnabledServices,
@@ -332,7 +333,7 @@ test('local setup UI serves Skarnlabs dashboard and status JSON on loopback', as
     assert.equal(html.headers.get('vary'), 'Accept-Language');
     const enText = await html.text();
     assert.match(enText, /Skarnlabs · DK-MCP Local Setup/);
-    assert.match(enText, /all 39 DK-MCP modules/);
+    assert.match(enText, new RegExp(`all ${ALL_SERVICES.length} DK-MCP modules`));
     assert.match(enText, /03 \/ Pick Modules &amp; Connect Your AI Client/);
     assert.match(enText, /Copy MCP JSON/);
     assert.match(enText, /#EAFF00/);
@@ -346,7 +347,7 @@ test('local setup UI serves Skarnlabs dashboard and status JSON on loopback', as
     assert.equal(daHtml.status, 200);
     const localDaText = await daHtml.text();
     assert.match(localDaText, /Styr dine danske AI-værktøjer\./);
-    assert.match(localDaText, /alle 39 DK-MCP-moduler/);
+    assert.match(localDaText, new RegExp(`alle ${ALL_SERVICES.length} DK-MCP-moduler`));
     assert.match(localDaText, /03 \/ Vælg moduler &amp; forbind din AI-klient/);
     assert.match(localDaText, /Kopiér MCP JSON/);
 
@@ -2498,7 +2499,7 @@ test('DommeClient, StatstidendeClient, EnergiClient, MedicinClient, BibliotekCli
   assert.equal((await med.getPreparation('100'))?.title, 'Panodil');
 
   // BibliotekClient
-  assert.equal(buildCqlQuery('Tove Ditlevsen', 'lydbog'), '(Tove and Ditlevsen) and term.type="lydbog"');
+  assert.equal(buildCqlQuery('Tove Ditlevsen', 'lydbog'), '("Tove" and "Ditlevsen") and term.type="lydbog"');
   const bib = new BibliotekClient(
     (async () =>
       new Response(
@@ -3009,8 +3010,8 @@ test('local setup UI renders presets, live budget meter, and compact toggle in E
     assert.match(html, /id="localPresets"/);
     assert.match(html, /id="compactToggle"/);
     assert.match(html, /id="localBudgetStats"/);
-    assert.match(html, /All 39 \(Compact · 2 tools\)/);
-    assert.match(html, /Alle 39 \(Kompakt · 2 værktøjer\)/);
+    assert.match(html, new RegExp(`All ${DEFAULT_SERVICES.length} \\(Compact · 2 tools\\)`));
+    assert.match(html, new RegExp(`Alle ${DEFAULT_SERVICES.length} \\(Kompakt · 2 værktøjer\\)`));
     assert.match(html, /Compact 2-tool router mode/);
     assert.match(html, /Kompakt 2-værktøjs router-tilstand/);
     assert.match(html, /DK_MODE=compact/);
@@ -3175,7 +3176,7 @@ test('all 10 new cross-service tool flows execute cleanly via MCP prompts/get (p
 
     const groupRes = await locClient.getPrompt({ name: 'community_and_group_digest', arguments: { place: 'Odense' } });
     const groupText = groupRes.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
-    assert.match(groupText, /oase_list_spaces.*oase_list_posts.*theta_feed.*dk_holidays.*dk_weather/s);
+    assert.match(groupText, /oase_list.*oase_read_posts.*oase_read_messages.*theta_feed.*dk_holidays.*dk_weather/s);
 
     const enLanding = renderLandingHtml({ version: '1.0.0', lang: 'en', explicitLang: 'en', now: new Date('2026-12-19T12:00:00Z') });
     assert.match(enLanding, /crosslist_and_sync/);
@@ -3595,7 +3596,7 @@ test('facebook marketplace parser resolves Danish cities, guards URLs, and extra
 test('FacebookMarketplaceClient handles Lookup mode, Full mode my_ads, and preview+confirm draft/mark_sold', async () => {
   const tmpDir = mkdtempSync(join(tmpdir(), 'dk-mcp-fb-test-'));
   const photoPath = join(tmpDir, 'bike.jpg');
-  writeFileSync(photoPath, 'fake-jpeg-bytes');
+  writeFileSync(photoPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]));
   let fetchCalls = 0;
   let draftCalls = 0;
   let markSoldCalls = 0;

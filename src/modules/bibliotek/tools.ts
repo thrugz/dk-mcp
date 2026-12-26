@@ -13,7 +13,7 @@ export function registerBibliotekTools(server: McpServer, client: BibliotekClien
       description:
         'Search Denmark’s national library catalog (Bibliotek.dk / DBC OpenSearch) for books, e-books (eReolen), audiobooks, films (Filmstriben), board games, and music available to borrow for free at Danish folkebiblioteker.',
       inputSchema: {
-        query: z.string().min(2).describe('Title, author, subject, or ISBN — e.g. "Tove Ditlevsen", "Harry Potter", "Wingspan brætspil"'),
+        query: z.string().trim().min(2).max(200).describe('Title, author, subject, or ISBN — e.g. "Tove Ditlevsen", "Harry Potter", "Wingspan brætspil"'),
         materialType: z
           .enum(['all', 'bog', 'ebog', 'lydbog', 'film', 'spil', 'musik'])
           .default('all')

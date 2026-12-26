@@ -483,18 +483,25 @@ export function registerFacebookTools(
         const clean = message.trim();
         if (!clean) throw new Error('Reply message must not be empty.');
         if (!confirm) {
+          const cachedThread = client.getCachedMarketplaceThread(threadId);
           return ok(
             [
               'PREVIEW, nothing sent. This will send the following reply on Facebook Marketplace:',
               `- Thread ID: ${threadId}`,
+              cachedThread?.title ? `- Thread:    ${cachedThread.title}` : undefined,
+              cachedThread?.listingTitle && cachedThread.listingTitle !== cachedThread.title
+                ? `- Listing:   ${cachedThread.listingTitle}`
+                : undefined,
               `- URL:       ${url}`,
               `- Message:\n${clean}`,
               '',
               CONFIRM_NOTE,
-            ].join('\n'),
+            ]
+              .filter((x) => x !== undefined)
+              .join('\n'),
           );
         }
-        const res = await client.replyToThread(threadId, clean);
+        const res = await client.replyToThread(url, clean);
         return ok(`Done: reply sent to Facebook Marketplace thread ${res.threadId}.\n${res.url}`);
       } catch (e) {
         return fail(e);

@@ -12,7 +12,12 @@ export function registerFolketingetTools(server: McpServer, client: FolketingetC
       title: 'Search Folketinget bills & parliamentary cases',
       description: 'Search official Danish Parliament (Folketinget) bills, laws, and parliamentary cases via oda.ft.dk.',
       inputSchema: {
-        query: z.string().optional().describe('Danish keyword in title, e.g. "skole", "klima", "skat"; omit for latest cases'),
+        query: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Danish keyword in title, e.g. "skole", "klima", "skat"; omit for latest cases'),
         limit: z.number().int().min(1).max(20).default(8),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -42,7 +47,7 @@ export function registerFolketingetTools(server: McpServer, client: FolketingetC
       title: 'Search Danish politicians & parliamentary actors',
       description: 'Search Danish MPs, ministers, parties, and committees in Folketinget (oda.ft.dk).',
       inputSchema: {
-        name: z.string().min(2).describe('Name of politician, minister, or party'),
+        name: z.string().trim().min(2).max(200).describe('Name of politician, minister, or party'),
         limit: z.number().int().min(1).max(20).default(8),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

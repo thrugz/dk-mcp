@@ -13,7 +13,13 @@ export function registerVejrTools(server: McpServer, client: VejrClient = new Ve
       description:
         'Current weather and multi-day forecast for any Danish city or address, using DMI\'s Harmonie model (via Open-Meteo, Europe/Copenhagen time, wind in m/s).',
       inputSchema: {
-        place: z.string().trim().min(1).default('København').describe('Danish city name or address, e.g. "Aarhus" or "Rentemestervej 8, 2400"'),
+        place: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .default('København')
+          .describe('Danish city name or address, e.g. "Aarhus" or "Rentemestervej 8, 2400"'),
         days: z.number().int().min(1).max(7).default(3),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

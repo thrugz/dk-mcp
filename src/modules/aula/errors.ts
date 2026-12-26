@@ -12,7 +12,7 @@ export class AulaError extends Error {
   }
 }
 
-const LOGIN_HINT = 'Ask the user to run `aula-mcp login` in a terminal (MitID approval needed), then retry.';
+const LOGIN_HINT = 'Ask the user to run `dk-mcp login aula` in a terminal (MitID approval needed), then retry.';
 
 /** No usable tokens: never logged in, refresh token expired or revoked. */
 export class ReauthRequiredError extends AulaError {

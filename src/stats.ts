@@ -11,7 +11,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { copenhagenYmd, formatCopenhagenDateTime } from './core/format.js';
+import { copenhagenYmd, currentCopenhagenHourDk, formatCopenhagenDateTime } from './core/format.js';
 import { BoligClient } from './modules/bolig/client.js';
 import { Http as DbaHttp } from './modules/dba/http.js';
 import { filterComparable, priceStats } from './modules/dba/price.js';
@@ -393,16 +393,6 @@ export interface DenmarkPulseOptions {
   timeoutMs?: number;
 }
 
-function currentCopenhagenHourDk(now: Date): string {
-  const ymd = copenhagenYmd(now);
-  const hour = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Copenhagen',
-    hour: '2-digit',
-    hour12: false,
-  }).format(now);
-  return `${ymd}T${hour}:00:00`;
-}
-
 function daysBetweenYmd(fromYmd: string, toYmd: string): number {
   const a = Date.parse(`${fromYmd}T00:00:00Z`);
   const b = Date.parse(`${toYmd}T00:00:00Z`);
@@ -427,6 +417,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+const PULSE_EMPTY_RETRY_TTL_MS = 60_000;
+
 export class DenmarkPulseService {
   private readonly elpriser: ElpriserClient;
   private readonly kalender: KalenderClient;
@@ -437,7 +429,7 @@ export class DenmarkPulseService {
   private readonly fetchImpl: typeof fetch;
   private readonly ttlMs: number;
   private readonly timeoutMs: number;
-  private cached: { at: number; data: DenmarkPulseSnapshot } | null = null;
+  private cached: { at: number; ttlMs: number; data: DenmarkPulseSnapshot } | null = null;
   private inflight: Promise<DenmarkPulseSnapshot> | null = null;
 
   constructor(opts: DenmarkPulseOptions = {}) {
@@ -459,7 +451,7 @@ export class DenmarkPulseService {
   }
 
   async get(now: Date = new Date()): Promise<DenmarkPulseSnapshot> {
-    if (this.cached && now.getTime() - this.cached.at < this.ttlMs) {
+    if (this.cached && now.getTime() - this.cached.at < this.cached.ttlMs) {
       return {
         ...this.cached.data,
         copenhagenTime: formatCopenhagenDateTime(now),
@@ -476,12 +468,16 @@ export class DenmarkPulseService {
   private async fetchJson<T>(url: string): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
     try {
       const res = await this.fetchImpl(url, {
         headers: { accept: 'application/json' },
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${res.status}`);
+      }
       return (await res.json()) as T;
     } finally {
       clearTimeout(timer);
@@ -496,23 +492,35 @@ export class DenmarkPulseService {
 
     const [dk2Res, co2Res, seaRes, weatherRes, holidayRes, eurRes, mortgageRes, coffeeRes, dbaRes] =
       await Promise.allSettled([
-        this.elpriser.todayAndTomorrow('DK2', now),
-        this.fetchJson<{ records?: { CO2Emission?: number }[] }>(
-          `https://api.energidataservice.dk/dataset/CO2EmisProg?start=${encodeURIComponent(currentHour.slice(0, 16))}&filter=${encodeURIComponent(JSON.stringify({ PriceArea: ['DK2'] }))}&sort=Minutes5DK%20ASC&limit=1`,
+        withTimeout(this.elpriser.todayAndTomorrow('DK2', now), this.timeoutMs),
+        withTimeout(
+          this.fetchJson<{ records?: { CO2Emission?: number }[] }>(
+            `https://api.energidataservice.dk/dataset/CO2EmisProg?start=${encodeURIComponent(currentHour.slice(0, 16))}&filter=${encodeURIComponent(JSON.stringify({ PriceArea: ['DK2'] }))}&sort=Minutes5DK%20ASC&limit=1`,
+          ),
+          this.timeoutMs,
         ),
-        this.fetchJson<{ current?: { sea_surface_temperature?: number | null; wave_height?: number | null } }>(
-          'https://marine-api.open-meteo.com/v1/marine?latitude=55.656&longitude=12.648&current=sea_surface_temperature,wave_height&timezone=Europe%2FCopenhagen',
+        withTimeout(
+          this.fetchJson<{ current?: { sea_surface_temperature?: number | null; wave_height?: number | null } }>(
+            'https://marine-api.open-meteo.com/v1/marine?latitude=55.656&longitude=12.648&current=sea_surface_temperature,wave_height&timezone=Europe%2FCopenhagen',
+          ),
+          this.timeoutMs,
         ),
-        this.fetchJson<{ current?: { temperature_2m?: number | null; wind_speed_10m?: number | null } }>(
-          'https://api.open-meteo.com/v1/forecast?latitude=55.6761&longitude=12.5683&models=dmi_seamless&timezone=Europe%2FCopenhagen&wind_speed_unit=ms&current=temperature_2m,wind_speed_10m',
+        withTimeout(
+          this.fetchJson<{ current?: { temperature_2m?: number | null; wind_speed_10m?: number | null } }>(
+            'https://api.open-meteo.com/v1/forecast?latitude=55.6761&longitude=12.5683&models=dmi_seamless&timezone=Europe%2FCopenhagen&wind_speed_unit=ms&current=temperature_2m,wind_speed_10m',
+          ),
+          this.timeoutMs,
         ),
-        this.kalender.holidays(year).then(async (list) => {
-          const hit = list.find((h) => h.date >= today);
-          if (hit) return hit;
-          const nextYear = await this.kalender.holidays(year + 1);
-          return nextYear[0];
-        }),
-        this.valuta.rates('EUR', ['DKK']),
+        withTimeout(
+          this.kalender.holidays(year).then(async (list) => {
+            const hit = list.find((h) => h.date >= today);
+            if (hit) return hit;
+            const nextYear = await this.kalender.holidays(year + 1);
+            return nextYear[0];
+          }),
+          this.timeoutMs,
+        ),
+        withTimeout(this.valuta.rates('EUR', ['DKK']), this.timeoutMs),
         withTimeout(this.bolig.getMortgageRates(), this.timeoutMs),
         withTimeout(this.tilbud.searchOffers({ query: 'kaffe', city: 'København', limit: 6 }), this.timeoutMs),
         withTimeout(searchDba(this.dbaHttp, { query: 'christianiacykel', tradeType: 'for_sale', page: 1 }), this.timeoutMs),
@@ -640,7 +648,18 @@ export class DenmarkPulseService {
       }
     }
 
-    this.cached = { at: now.getTime(), data: snapshot };
+    const hasAnyPulseData = Boolean(
+      snapshot.elpriser ||
+        snapshot.weather ||
+        snapshot.seaTemp ||
+        snapshot.nextHoliday ||
+        snapshot.eurDkk !== undefined ||
+        snapshot.mortgage ||
+        snapshot.coffeeDeal ||
+        snapshot.dbaBike,
+    );
+    const effectiveTtlMs = hasAnyPulseData ? this.ttlMs : Math.min(this.ttlMs, PULSE_EMPTY_RETRY_TTL_MS);
+    this.cached = { at: now.getTime(), ttlMs: effectiveTtlMs, data: snapshot };
     return snapshot;
   }
 }

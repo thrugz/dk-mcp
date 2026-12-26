@@ -6,9 +6,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { CookieJar } from 'tough-cookie';
+import { assertHttpsAllowedHost } from '../../core/http-guard.js';
 
 const BASE = 'https://www.nemlig.com';
 const SEARCH = 'https://webapi.prod.knl.nemlig.it/searchgateway/api/search';
+const NEMLIG_HOSTS = /^(?:www\.nemlig\.com|webapi\.prod\.knl\.nemlig\.it)$/i;
+const CROSS_ORIGIN_STRIP = new Set(['authorization', 'x-xsrf-token', 'cookie', 'origin', 'referer']);
 const HEADERS: Record<string, string> = {
   'Device-Size': 'desktop',
   Platform: 'web',
@@ -49,12 +52,95 @@ export interface NemligBasket {
   raw: Record<string, unknown>;
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** Parse a positive safe integer from API payloads, rejecting booleans, NaN, floats, and non-numeric values. */
+export function parsePositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'boolean' || value === null || value === undefined) return undefined;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
+/** Parse a non-negative safe integer from API payloads, rejecting booleans, NaN, floats, and non-numeric values. */
+export function parseNonNegInt(value: unknown): number | undefined {
+  if (typeof value === 'boolean' || value === null || value === undefined) return undefined;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  }
+  return undefined;
+}
+
+function assertPositiveInt(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new NemligError(`${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function assertNonNegInt(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new NemligError(`${name} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function paramStr(mapping: Record<string, unknown>, key: string): string {
+  const val = mapping[key];
+  return val === null || val === undefined ? '' : String(val);
+}
+
+function firstPositiveInt(obj: Record<string, unknown>, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const parsed = parsePositiveInt(obj[key]);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+function firstNonNegInt(obj: Record<string, unknown>, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const parsed = parseNonNegInt(obj[key]);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+function assertNemligUrl(rawUrl: string, base?: string): URL {
+  try {
+    return assertHttpsAllowedHost(rawUrl, NEMLIG_HOSTS, 'Nemlig', base);
+  } catch (e) {
+    throw new NemligError(e instanceof Error ? e.message : String(e));
+  }
+}
+
+function deleteHeadersCaseInsensitive(headers: Record<string, string>, names: Set<string>): void {
+  for (const key of Object.keys(headers)) {
+    if (names.has(key.toLowerCase())) delete headers[key];
+  }
+}
+
 export class NemligClient {
   private bearer = '';
   private xsrf = '';
-  private authAt = 0;
+  private authAt = -Infinity;
   private searchParams: Record<string, string> | undefined;
-  private paramsAt = 0;
+  private paramsAt = -Infinity;
   private cookies = new CookieJar();
 
   constructor(
@@ -77,7 +163,7 @@ export class NemligClient {
     urlOrPath: string,
     init: { method?: string; headers?: Record<string, string>; json?: unknown } = {},
   ): Promise<{ status: number; json: unknown; headers: Headers }> {
-    let url = urlOrPath.startsWith('http') ? urlOrPath : `${BASE}${urlOrPath}`;
+    let url = assertNemligUrl(urlOrPath, urlOrPath.startsWith('http') ? undefined : BASE).href;
     let method = init.method ?? 'GET';
     let body: string | undefined;
     const baseHeaders: Record<string, string> = { ...HEADERS, ...init.headers };
@@ -87,17 +173,23 @@ export class NemligClient {
     }
 
     for (let hop = 0; hop < 6; hop++) {
+      const currentOrigin = assertNemligUrl(url).origin;
       const cookie = await this.cookies.getCookieString(url);
       const headers: Record<string, string> = { ...baseHeaders };
       if (cookie) headers.cookie = cookie;
 
-      const res = await this.fetchImpl(url, {
-        method,
-        headers,
-        body,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(25_000),
-      });
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, {
+          method,
+          headers,
+          body,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(25_000),
+        });
+      } catch (e) {
+        throw new NemligError(`${urlOrPath}: ${e instanceof Error ? e.message : String(e)}`);
+      }
       const sc = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
       for (const line of sc) {
         await this.cookies.setCookie(line, url).catch(() => undefined);
@@ -107,20 +199,25 @@ export class NemligClient {
         const loc = res.headers.get('location');
         await res.body?.cancel().catch(() => undefined);
         if (!loc) break;
-        const nextUrl = new URL(loc, url);
-        if (nextUrl.protocol !== 'https:' || !/(^|\.)nemlig\.(com|it)$/i.test(nextUrl.hostname)) {
-          throw new NemligError(`Blocked unexpected redirect to ${nextUrl.hostname}`);
+        const nextUrl = assertNemligUrl(loc, url);
+        if (nextUrl.origin !== currentOrigin) {
+          deleteHeadersCaseInsensitive(baseHeaders, CROSS_ORIGIN_STRIP);
         }
         url = nextUrl.href;
         if (res.status !== 307 && res.status !== 308) {
           method = 'GET';
           body = undefined;
-          delete baseHeaders['Content-Type'];
+          deleteHeadersCaseInsensitive(baseHeaders, new Set(['content-type']));
         }
         continue;
       }
 
-      const text = await res.text();
+      let text: string;
+      try {
+        text = await res.text();
+      } catch (e) {
+        throw new NemligError(`${urlOrPath}: ${e instanceof Error ? e.message : String(e)}`);
+      }
       let parsed: unknown = null;
       if (text) {
         try {
@@ -138,9 +235,9 @@ export class NemligClient {
     const af = await this.req('/webapi/AntiForgery');
     if (af.status >= 400) throw new NemligError(`anti-forgery token: HTTP ${af.status}`);
     let xsrf = '';
-    if (af.json && typeof af.json === 'object') {
-      const obj = af.json as Record<string, unknown>;
-      xsrf = String(obj.Value || obj.antiForgeryToken || '');
+    if (isRecord(af.json)) {
+      const raw = af.json.Value ?? af.json.antiForgeryToken;
+      xsrf = typeof raw === 'string' ? raw : '';
     } else if (typeof af.json === 'string') {
       xsrf = af.json;
     }
@@ -153,10 +250,11 @@ export class NemligClient {
     const tok = await this.req('/webapi/Token', { headers: { 'X-XSRF-TOKEN': xsrf } });
     if (tok.status >= 400) throw new NemligError(`bearer token: HTTP ${tok.status}`);
     let bearer = '';
-    if (typeof tok.json === 'string') bearer = tok.json;
-    else if (tok.json && typeof tok.json === 'object') {
-      const obj = tok.json as Record<string, unknown>;
-      bearer = String(obj.access_token || obj.token || '');
+    if (typeof tok.json === 'string') {
+      bearer = tok.json;
+    } else if (isRecord(tok.json)) {
+      const raw = tok.json.access_token ?? tok.json.token;
+      bearer = typeof raw === 'string' ? raw : '';
     }
     if (!bearer) throw new NemligError('login: no bearer token');
 
@@ -165,21 +263,29 @@ export class NemligClient {
       headers: { 'X-XSRF-TOKEN': xsrf, Authorization: `Bearer ${bearer}` },
       json: { Username: this.username, Password: this.password },
     });
-    if (loginRes.json && typeof loginRes.json === 'object') {
-      const obj = loginRes.json as Record<string, unknown>;
-      if (obj.IsLoggedIn === false || loginRes.status >= 400) {
-        const msg = obj.ErrorMessage || obj.Message;
-        if (msg) throw new NemligError(`login refused: ${String(msg)}`);
+    if (isRecord(loginRes.json)) {
+      const obj = loginRes.json;
+      const errorMessage = obj.ErrorMessage ?? obj.Message;
+      const errorCode = obj.ErrorCode;
+      if (loginRes.status >= 400 || obj.IsLoggedIn === false) {
+        const details: string[] = [];
+        if (errorMessage) details.push(String(errorMessage));
+        if (errorCode !== undefined && errorCode !== null) details.push(`ErrorCode ${String(errorCode)}`);
+        if (details.length) throw new NemligError(`login refused: ${details.join(', ')}`);
+        if (obj.IsLoggedIn === false) throw new NemligError('login refused: unknown reason');
       }
     }
     if (loginRes.status >= 400) throw new NemligError(`login: HTTP ${loginRes.status}`);
+    if (loginRes.json !== null && !isRecord(loginRes.json)) {
+      throw new NemligError('login: unexpected response');
+    }
     this.bearer = bearer;
     this.xsrf = xsrf;
-    this.authAt = Date.now();
+    this.authAt = performance.now();
   }
 
   private async authHeaders(): Promise<Record<string, string>> {
-    if (!this.bearer || Date.now() - this.authAt > TOKEN_TTL_MS) {
+    if (!this.bearer || performance.now() - this.authAt > TOKEN_TTL_MS) {
       await this.login();
     }
     return {
@@ -196,58 +302,58 @@ export class NemligClient {
     const res = await this.req(urlOrPath, { ...init, headers: { ...(await this.authHeaders()), ...init.headers } });
     if (res.status === 401) {
       this.bearer = '';
-      this.authAt = 0;
+      this.authAt = -Infinity;
       return this.req(urlOrPath, { ...init, headers: { ...(await this.authHeaders()), ...init.headers } });
     }
     return res;
   }
 
   private async getSearchParams(): Promise<Record<string, string>> {
-    if (this.searchParams && Date.now() - this.paramsAt < PARAMS_TTL_MS) return this.searchParams;
+    if (this.searchParams && performance.now() - this.paramsAt < PARAMS_TTL_MS) return this.searchParams;
     const appRes = await this.authReq('/webapi/v2/AppSettings/Website');
     if (appRes.status >= 400) throw new NemligError(`app settings: HTTP ${appRes.status}`);
-    const timestamp = String(((appRes.json as Record<string, unknown> | null) ?? {}).CombinedProductsAndSitecoreTimestamp ?? '');
+    const appSettings = isRecord(appRes.json) ? appRes.json : {};
+    const timestamp = paramStr(appSettings, 'CombinedProductsAndSitecoreTimestamp');
 
     const pageRes = await this.authReq('/?GetAsJson=1');
     if (pageRes.status >= 400) throw new NemligError(`page settings: HTTP ${pageRes.status}`);
-    const page = (pageRes.json as Record<string, unknown> | null) ?? {};
-    const settings = (page.Settings && typeof page.Settings === 'object' ? (page.Settings as Record<string, unknown>) : page);
+    const page = isRecord(pageRes.json) ? pageRes.json : {};
+    const settings = isRecord(page.Settings) ? page.Settings : page;
     const params = {
       timestamp,
-      timeslotUtc: String(settings.TimeslotUtc ?? ''),
-      deliveryZoneId: String(settings.DeliveryZoneId ?? ''),
+      timeslotUtc: paramStr(settings, 'TimeslotUtc'),
+      deliveryZoneId: paramStr(settings, 'DeliveryZoneId'),
     };
     if (!params.timestamp || !params.timeslotUtc || !params.deliveryZoneId) {
       throw new NemligError('search parameters missing from page settings');
     }
     this.searchParams = params;
-    this.paramsAt = Date.now();
+    this.paramsAt = performance.now();
     return params;
   }
 
   async search(query: string, limit = 10): Promise<NemligProduct[]> {
+    const take = assertPositiveInt(limit, 'limit');
     const sp = await this.getSearchParams();
-    const qs = new URLSearchParams({ query, take: String(limit), ...sp });
+    const qs = new URLSearchParams({ query, take: String(take), ...sp });
     const res = await this.authReq(`${SEARCH}?${qs}`);
     if (res.status >= 400) throw new NemligError(`search "${query}": HTTP ${res.status}`);
-    const data = (res.json as Record<string, unknown> | null) ?? {};
-    const raw = data.Products ?? data.products ?? [];
-    const items: Record<string, unknown>[] = Array.isArray(raw)
-      ? (raw as Record<string, unknown>[])
-      : Array.isArray((raw as Record<string, unknown>)?.Products)
-        ? ((raw as Record<string, unknown>).Products as Record<string, unknown>[])
-        : [];
+    if (!isRecord(res.json)) return [];
+    const raw = res.json.Products ?? res.json.products;
+    const candidateItems = isRecord(raw) ? raw.Products ?? raw.products : raw;
+    if (!Array.isArray(candidateItems)) return [];
+    const items = candidateItems.filter(isRecord);
     return items
       .map((p) => {
-        const idNum = Number(p.Id || p.ProductId);
-        if (!Number.isFinite(idNum) || idNum <= 0) return null;
+        const idNum = firstPositiveInt(p, ['Id', 'ProductId', 'productId']);
+        if (idNum === undefined) return null;
         const labels = Array.isArray(p.Labels)
-          ? p.Labels.map((l) => (typeof l === 'object' && l ? String((l as Record<string, unknown>).Name ?? '') : String(l))).filter(Boolean)
+          ? p.Labels.map((l) => (isRecord(l) ? String(l.Name ?? '') : l === null || l === undefined ? '' : String(l))).filter(Boolean)
           : [];
         const name = String(p.Name ?? '');
         const price = typeof p.Price === 'number' && Number.isFinite(p.Price) ? p.Price : null;
         return {
-          id: Math.trunc(idNum),
+          id: idNum,
           name,
           price,
           unitPrice: String(p.UnitPrice ?? ''),
@@ -261,44 +367,57 @@ export class NemligClient {
   async basket(): Promise<NemligBasket> {
     const res = await this.authReq('/webapi/basket/GetBasket');
     if (res.status >= 400) throw new NemligError(`basket: HTTP ${res.status}`);
-    const raw = (res.json as Record<string, unknown> | null) ?? {};
+    if (res.json !== null && !isRecord(res.json)) {
+      throw new NemligError('basket: unexpected response');
+    }
+    const raw: Record<string, unknown> = isRecord(res.json) ? res.json : {};
     const rawLines = Array.isArray(raw.Lines) ? raw.Lines : Array.isArray(raw.lines) ? raw.lines : [];
-    const lines: NemligBasketLine[] = (rawLines as Record<string, unknown>[]).map((l) => {
-      const pidNum = Number(l.ProductId || l.productId || l.Id || 0);
-      const productId = Number.isFinite(pidNum) && pidNum > 0 ? Math.trunc(pidNum) : 0;
+    const lines: NemligBasketLine[] = rawLines.filter(isRecord).map((l) => {
+      const productId = firstPositiveInt(l, ['ProductId', 'productId', 'Id']) ?? 0;
+      const quantity = firstNonNegInt(l, ['Quantity', 'quantity']) ?? 0;
       return {
         productId,
         name: String(l.ProductName ?? l.Name ?? l.name ?? `(product ${productId || '?'})`),
-        quantity: Number(l.Quantity ?? l.quantity ?? 0),
-        price: typeof l.Price === 'number' ? l.Price : undefined,
-        totalPrice: typeof l.TotalPrice === 'number' ? l.TotalPrice : undefined,
+        quantity,
+        price: typeof l.Price === 'number' && Number.isFinite(l.Price) ? l.Price : undefined,
+        totalPrice: typeof l.TotalPrice === 'number' && Number.isFinite(l.TotalPrice) ? l.TotalPrice : undefined,
       };
     });
     return {
-      total: typeof raw.Total === 'number' ? raw.Total : typeof raw.TotalProductPrice === 'number' ? raw.TotalProductPrice : undefined,
+      total:
+        typeof raw.Total === 'number' && Number.isFinite(raw.Total)
+          ? raw.Total
+          : typeof raw.TotalProductPrice === 'number' && Number.isFinite(raw.TotalProductPrice)
+            ? raw.TotalProductPrice
+            : undefined,
       lines,
       raw,
     };
   }
 
   async setQuantity(productId: number, quantity: number): Promise<void> {
+    const pid = assertPositiveInt(productId, 'productId');
+    const qty = assertNonNegInt(quantity, 'quantity');
     const res = await this.authReq('/webapi/basket/AddToBasket', {
       method: 'POST',
-      json: { ProductId: Math.trunc(productId), Quantity: Math.trunc(quantity) },
+      json: { ProductId: pid, Quantity: qty },
     });
-    if (res.status >= 400) throw new NemligError(`set quantity of ${productId}: HTTP ${res.status}`);
+    if (res.status >= 400) throw new NemligError(`set quantity of ${pid}: HTTP ${res.status}`);
   }
 
   async add(productId: number, quantity = 1): Promise<number> {
+    const pid = assertPositiveInt(productId, 'productId');
+    const qty = assertNonNegInt(quantity, 'quantity');
     const b = await this.basket();
-    const existing = b.lines.find((l) => l.productId === Math.trunc(productId))?.quantity ?? 0;
-    const next = existing + Math.trunc(quantity);
-    await this.setQuantity(productId, next);
+    const existing = b.lines.find((l) => l.productId === pid)?.quantity ?? 0;
+    const next = existing + qty;
+    await this.setQuantity(pid, next);
     return next;
   }
 
   async remove(productId: number): Promise<void> {
-    await this.setQuantity(productId, 0);
+    const pid = assertPositiveInt(productId, 'productId');
+    await this.setQuantity(pid, 0);
   }
 
   async clear(existingBasket?: NemligBasket): Promise<number> {

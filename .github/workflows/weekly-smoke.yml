@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       modules:
-        description: 'Optional comma-separated module filter (leave blank for all 33)'
+        description: 'Optional comma-separated module filter (leave blank for all 34)'
         required: false
         default: ''
 
@@ -28,7 +28,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
 
-      - name: Run live smoke checks (33 public modules + dkmcp.dk)
+      - name: Run live smoke checks (34 public modules + dkmcp.dk)
         id: smoke
         continue-on-error: true
         env:
@@ -48,7 +48,7 @@ jobs:
             const fs = require("node:fs");
             const r = JSON.parse(fs.readFileSync("live-report.json", "utf8"));
             const rows = Object.values(r.modules).map((m) =>
-              `| \`${m.module}\` | \`${m.tool}\` | ${m.ok ? "PASS" : "**FAIL**"} | ${m.latencyMs}ms | ${(m.error || m.note || "").replace(/\|/g, "\\|")} |`
+              `| \`${m.module}\` | \`${m.tool}\` | ${m.ok ? "PASS" : "**FAIL**"} | ${m.latencyMs}ms | ${(m.error || m.note || "").replace(/\r?\n/g, " ").replace(/\|/g, "\\|")} |`
             );
             const lines = [
               `## DK-MCP Live Smoke Report (${r.summary.ok}/${r.summary.total} OK)`,

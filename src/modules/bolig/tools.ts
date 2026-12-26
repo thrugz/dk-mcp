@@ -13,11 +13,13 @@ export function registerBoligTools(server: McpServer, client: BoligClient = new 
       description:
         'Search Danish homes and building plots for sale via Boligsiden.dk — supports byggegrunde (helårsgrund / fritidsgrund), villa, ejerlejlighed, rækkehus, sommerhus, andelsbolig, kolonihave, landejendom, skov & husbåd. Filter by postcode, municipality, city, price, living area, lot size (grund m²), rooms, and open house.',
       inputSchema: {
-        zipCodes: z.string().optional().describe('Danish postcode(s), comma-separated, e.g. "2100" or "2100,2200"'),
-        municipalities: z.string().optional().describe('Municipality name, e.g. "Aarhus", "København", "Odense", "Roskilde"'),
-        cities: z.string().optional().describe('City/postal district name, e.g. "København Ø", "Frederiksberg"'),
+        zipCodes: z.string().trim().max(200).optional().describe('Danish postcode(s), comma-separated, e.g. "2100" or "2100,2200"'),
+        municipalities: z.string().trim().max(200).optional().describe('Municipality name, e.g. "Aarhus", "København", "Odense", "Roskilde"'),
+        cities: z.string().trim().max(200).optional().describe('City/postal district name, e.g. "København Ø", "Frederiksberg"'),
         addressTypes: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe(
             'Comma-separated types: byggegrund (both plot types), helårsgrund, fritidsgrund, villa/hus, ejerlejlighed/condo, rækkehus, sommerhus, andelsbolig, kolonihave, landejendom, skov, husbåd',
@@ -101,7 +103,9 @@ export function registerBoligTools(server: McpServer, client: BoligClient = new 
       inputSchema: {
         address: z
           .string()
+          .trim()
           .min(4)
+          .max(300)
           .describe('Danish address (e.g. "Strandvejen 100, 2900") OR DAR addressID UUID from bolig_search / dk_address_search'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -195,17 +199,22 @@ export function registerBoligTools(server: McpServer, client: BoligClient = new 
       inputSchema: {
         url: z
           .string()
+          .trim()
           .url()
+          .max(500)
           .optional()
           .describe('Optional Lejebolig.dk listing URL to read full structured details (rent, m², rooms, address, date posted)'),
         zipCode: z
           .string()
+          .trim()
           .regex(/^\d{4}$/, 'Danish 4-digit postcode, e.g. "2100"')
           .optional()
           .describe('Danish 4-digit postcode for local median rent & kr./m², e.g. "2100" (Østerbro), "2200" (Nørrebro), "8000" (Aarhus C)'),
         city: z
           .string()
+          .trim()
           .min(2)
+          .max(200)
           .optional()
           .describe('Danish city name (e.g. "København", "Aarhus", "Odense", "Frederiksberg") or 4-digit postcode'),
         type: z

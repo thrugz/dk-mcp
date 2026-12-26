@@ -7,6 +7,9 @@
  * rather than rotating CSS class names.
  */
 
+import { closeSync, openSync, readSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve as resolvePath, sep } from 'node:path';
 import { assertHttpsAllowedHost } from '../../core/http-guard.js';
 
 export const FB_BASE = 'https://www.facebook.com';
@@ -606,42 +609,243 @@ export function extractMySellingListings(
 }
 
 export const MAX_FB_PHOTOS = 10;
+export const MAX_FB_PHOTO_BYTES = 25 * 1024 * 1024;
 const ALLOWED_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif']);
+
+const SENSITIVE_HOME_DIRS = [
+  '.config/dk-mcp',
+  '.config/dba-mcp',
+  '.config/aula-mcp',
+  '.ssh',
+  '.aws',
+  '.gnupg',
+];
+
+function defaultReadHeader(filePath: string): Buffer {
+  const fd = openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(16);
+    const n = readSync(fd, buf, 0, 16, 0);
+    return buf.subarray(0, n);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function matchesImageMagicBytes(buf: Buffer, ext: string): boolean {
+  const e = ext.toLowerCase();
+  if (e === '.jpg' || e === '.jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (e === '.png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (e === '.gif') {
+    if (buf.length < 6) return false;
+    const tag = buf.subarray(0, 6).toString('latin1');
+    return tag === 'GIF87a' || tag === 'GIF89a';
+  }
+  if (e === '.webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buf.subarray(8, 12).toString('latin1') === 'WEBP'
+    );
+  }
+  if (e === '.heic') {
+    if (buf.length < 12) return false;
+    if (buf.subarray(4, 8).toString('latin1') !== 'ftyp') return false;
+    const brand = buf.subarray(8, 12).toString('latin1');
+    return /^(?:heic|heix|hevc|hevx|mif1|msf1|heim|heis|hevm|hevs)$/i.test(brand);
+  }
+  return false;
+}
+
+function safeRealpathDir(dir: string, realpathFn: (p: string) => string): string {
+  const abs = resolvePath(dir);
+  try {
+    return realpathFn(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function collectSensitiveDirs(
+  env: NodeJS.ProcessEnv,
+  realpathFn: (p: string) => string,
+): Array<{ dir: string; label: string }> {
+  const homes = new Set<string>();
+  homes.add(safeRealpathDir(homedir(), realpathFn));
+  if (env.HOME?.trim()) {
+    homes.add(safeRealpathDir(env.HOME.trim(), realpathFn));
+  }
+  const blocked: Array<{ dir: string; label: string }> = [];
+  for (const h of homes) {
+    for (const rel of SENSITIVE_HOME_DIRS) {
+      blocked.push({ dir: join(h, rel), label: `~/${rel}` });
+    }
+  }
+  const envEntries: Array<[string | undefined, string]> = [
+    [env.DK_MCP_DIR?.trim(), 'DK_MCP_DIR'],
+    [env.DBA_MCP_DIR?.trim(), 'DBA_MCP_DIR'],
+    [env.AULA_MCP_DIR?.trim(), 'AULA_MCP_DIR'],
+  ];
+  for (const [raw, label] of envEntries) {
+    if (!raw) continue;
+    blocked.push({ dir: safeRealpathDir(raw, realpathFn), label });
+  }
+  return blocked;
+}
+
+export interface ValidateLocalPhotoOptions {
+  realpathFn?: (p: string) => string;
+  readHeaderFn?: (p: string) => Buffer;
+  env?: NodeJS.ProcessEnv;
+  maxBytes?: number;
+}
 
 /**
  * Validate local image file paths before handing them to Playwright's `setInputFiles`.
- * Ensures files exist, are regular files, use allowed image extensions, and stay within Facebook's 10-photo cap.
+ * Resolves symlinks via `realpathSync`, blocks sensitive credential directories, checks
+ * extension + magic bytes + regular file + 25 MB size cap, and enforces Facebook's 10-photo cap.
  */
 export function validateLocalPhotoPaths(
   paths: string[],
-  statFn: (p: string) => { isFile(): boolean },
+  statFn: (p: string) => { isFile(): boolean; size?: number },
   resolveFn: (p: string) => string,
   extnameFn: (p: string) => string,
+  opts: ValidateLocalPhotoOptions = {},
 ): string[] {
   if (paths.length > MAX_FB_PHOTOS) {
     throw new Error(`Facebook Marketplace allows at most ${MAX_FB_PHOTOS} photos per listing (received ${paths.length}).`);
   }
+  const realpathFn = opts.realpathFn ?? realpathSync;
+  const readHeaderFn = opts.readHeaderFn ?? defaultReadHeader;
+  const env = opts.env ?? process.env;
+  const maxBytes = opts.maxBytes ?? MAX_FB_PHOTO_BYTES;
+  const blockedDirs = collectSensitiveDirs(env, realpathFn);
+
   const out: string[] = [];
   for (const raw of paths) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const abs = resolveFn(trimmed);
-    const ext = extnameFn(abs).toLowerCase();
-    if (!ALLOWED_IMAGE_EXT.has(ext)) {
-      throw new Error(`Unsupported photo format "${ext || '(none)'}" for ${trimmed}. Use jpg, png, webp, heic, or gif.`);
+    const home = env.HOME || homedir();
+    const expanded = trimmed === '~' || trimmed.startsWith('~/') ? join(home, trimmed.slice(1)) : trimmed;
+    const abs = resolveFn(expanded);
+    const inputExt = extnameFn(abs).toLowerCase();
+    if (!ALLOWED_IMAGE_EXT.has(inputExt)) {
+      throw new Error(`Unsupported photo format "${inputExt || '(none)'}" for ${trimmed}. Use jpg, png, webp, heic, or gif.`);
     }
-    let st: { isFile(): boolean };
+    let real: string;
     try {
-      st = statFn(abs);
+      real = realpathFn(abs);
     } catch {
       throw new Error(`Photo file not found: ${abs}`);
     }
-    if (!st.isFile()) {
-      throw new Error(`Photo path is not a regular file: ${abs}`);
+    const realExt = extnameFn(real).toLowerCase();
+    if (!ALLOWED_IMAGE_EXT.has(realExt)) {
+      throw new Error(`Unsupported photo format "${realExt || '(none)'}" for ${trimmed}. Use jpg, png, webp, heic, or gif.`);
     }
-    out.push(abs);
+    for (const { dir: blocked, label } of blockedDirs) {
+      if (real === blocked || real.startsWith(blocked + sep)) {
+        throw new Error(`Refusing photo inside sensitive credential directory (${label}): ${trimmed}`);
+      }
+    }
+    let st: { isFile(): boolean; size?: number };
+    try {
+      st = statFn(real);
+    } catch {
+      throw new Error(`Photo file not found: ${real}`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`Photo path is not a regular file: ${real}`);
+    }
+    if (typeof st.size === 'number') {
+      if (st.size === 0) {
+        throw new Error(`Photo file is empty: ${real}`);
+      }
+      if (st.size > maxBytes) {
+        throw new Error(`Photo file too large (${st.size} bytes; limit ${maxBytes}): ${real}`);
+      }
+    }
+    let header: Buffer;
+    try {
+      header = readHeaderFn(real);
+    } catch {
+      throw new Error(`Could not read photo file header: ${real}`);
+    }
+    if (!matchesImageMagicBytes(header, realExt)) {
+      throw new Error(`Photo file content does not match image format (${realExt}): ${real}`);
+    }
+    out.push(real);
   }
   return out;
+}
+
+/** Check whether any `/marketplace/item/<id>` link in a candidate card ancestor belongs to a different listing. */
+export function hasForeignMarketplaceItemLink(hrefs: string[], targetId: string): boolean {
+  for (const href of hrefs) {
+    const m = href.match(/\/marketplace\/item\/(\d{5,25})(?:\/|$|\?)/);
+    if (m?.[1] && m[1] !== targetId) return true;
+  }
+  return false;
+}
+
+/** Verify from page URL, HTML, or structured JSON payloads that a Messenger thread belongs to Marketplace. */
+export function isMarketplaceThreadContext(
+  payloads: unknown[],
+  html: string,
+  finalUrl: string,
+  threadId: string,
+): boolean {
+  if (/\/marketplace\/inbox(?:\/|$|\?)/i.test(finalUrl)) return true;
+
+  const mpThreads = extractMarketplaceThreads(payloads, { limit: 100 });
+  if (mpThreads.some((t) => t.threadId === threadId)) return true;
+
+  let confirmedMarketplace = false;
+  let explicitlyNonMarketplace = false;
+  walkObjects(payloads, (obj) => {
+    const keyObj = asRecord(obj.thread_key);
+    const id =
+      asString(keyObj?.thread_fbid) ??
+      asString(keyObj?.other_user_id) ??
+      asString(obj.thread_fbid) ??
+      asString(obj.id);
+    if (id !== threadId) return;
+    const isMp =
+      Boolean(asRecord(obj.marketplace_thread_data)) ||
+      obj.is_marketplace_thread === true ||
+      (typeof obj.folder === 'string' && /marketplace/i.test(obj.folder)) ||
+      (typeof obj.thread_type === 'string' && /marketplace/i.test(obj.thread_type)) ||
+      (typeof obj.__typename === 'string' && /marketplace/i.test(obj.__typename));
+    if (isMp) {
+      confirmedMarketplace = true;
+    } else if (typeof obj.folder === 'string' && obj.folder.trim() && !/marketplace/i.test(obj.folder)) {
+      explicitlyNonMarketplace = true;
+    }
+  });
+  if (confirmedMarketplace) return true;
+  if (explicitlyNonMarketplace) return false;
+
+  if (
+    /\/marketplace\/item\/\d{5,25}/i.test(html) ||
+    /"marketplace_thread_data"\s*:\s*\{/i.test(html) ||
+    /"is_marketplace_thread"\s*:\s*true/i.test(html)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export type FbAccessBlock = 'login_wall' | 'checkpoint' | null;

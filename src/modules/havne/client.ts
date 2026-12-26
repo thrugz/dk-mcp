@@ -55,37 +55,54 @@ export function parseHavneguideHtml(html: string): DanishHarbour[] {
   const m = html.match(/drupal-settings-json">([\s\S]*?)<\/script>/);
   if (!m) throw new Error('Could not locate havneguide catalog JSON on havneguide.dk');
 
-  const root = JSON.parse(m[1]!) as {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(m[1]!);
+  } catch {
+    throw new Error('Havneguide catalog JSON could not be parsed');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Havneguide catalog returned an unexpected JSON payload');
+  }
+
+  const root = parsed as {
     havneguide?: {
-      harbors?: { data?: RawHarbour[] };
+      harbors?: { data?: unknown };
       filters?: {
         data?: {
-          regioner?: RawFilterItem[];
-          faciliteter?: RawFilterItem[];
+          regioner?: unknown;
+          faciliteter?: unknown;
         };
       };
     };
   };
 
-  const hg = root.havneguide;
-  if (!hg?.harbors?.data?.length) throw new Error('Havneguide catalog returned no harbours');
+  const hg = root.havneguide && typeof root.havneguide === 'object' && !Array.isArray(root.havneguide) ? root.havneguide : undefined;
+  const rawHarbors = Array.isArray(hg?.harbors?.data) ? hg.harbors.data : [];
+  if (!rawHarbors.length) throw new Error('Havneguide catalog returned no harbours');
 
   const regionMap = new Map<string, string>();
-  for (const r of hg.filters?.data?.regioner ?? []) {
-    if (r.id !== undefined && r.name) regionMap.set(String(r.id), r.name);
+  const rawRegions = Array.isArray(hg?.filters?.data?.regioner) ? hg.filters.data.regioner : [];
+  for (const r of rawRegions) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const item = r as RawFilterItem;
+    if (item.id !== undefined && item.name) regionMap.set(String(item.id), item.name);
   }
 
   const facilityMap = new Map<string, string>();
-  const walkFac = (items?: RawFilterItem[]) => {
-    for (const item of items ?? []) {
+  const walkFac = (items?: unknown) => {
+    if (!Array.isArray(items)) return;
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const item = raw as RawFilterItem;
       if (item.id !== undefined && item.name) facilityMap.set(String(item.id), item.name);
-      if (item.children?.length) walkFac(item.children);
+      if (Array.isArray(item.children) && item.children.length) walkFac(item.children);
     }
   };
-  walkFac(hg.filters?.data?.faciliteter);
+  walkFac(hg?.filters?.data?.faciliteter);
 
-  return hg.harbors.data
-    .filter((h) => Boolean(h.name))
+  const harbours = rawHarbors
+    .filter((h): h is RawHarbour => Boolean(h) && typeof h === 'object' && !Array.isArray(h) && Boolean((h as RawHarbour).name))
     .map((h) => {
       const depthNum =
         typeof h.depth === 'number'
@@ -93,39 +110,64 @@ export function parseHavneguideHtml(html: string): DanishHarbour[] {
           : typeof h.depth === 'string'
             ? Number.parseFloat(h.depth.replace(',', '.'))
             : NaN;
-      const facilities = (h.facility_type_ids ?? [])
+      const facilityIds = Array.isArray(h.facility_type_ids) ? h.facility_type_ids : [];
+      const facilities = facilityIds
         .map((id) => facilityMap.get(String(id)))
         .filter((x): x is string => Boolean(x));
-      const relUrl = h.url && h.url.startsWith('/') ? `https://www.havneguide.dk${h.url}` : h.url ?? HAVNEGUIDE_URL;
+      const relUrl =
+        typeof h.url === 'string' && h.url.startsWith('/')
+          ? `https://www.havneguide.dk${h.url}`
+          : typeof h.url === 'string' && h.url
+            ? h.url
+            : HAVNEGUIDE_URL;
       return {
         id: String(h.id ?? ''),
         name: String(h.name),
         category: String(h.category ?? 'Havn'),
         region: h.region_id !== undefined ? regionMap.get(String(h.region_id)) : undefined,
         depthM: Number.isFinite(depthNum) && depthNum > 0 ? depthNum : undefined,
-        lat: typeof h.lat === 'number' ? h.lat : undefined,
-        lon: typeof h.lng === 'number' ? h.lng : undefined,
+        lat: typeof h.lat === 'number' && Number.isFinite(h.lat) ? h.lat : undefined,
+        lon: typeof h.lng === 'number' && Number.isFinite(h.lng) ? h.lng : undefined,
         facilities: [...new Set(facilities)],
         url: relUrl,
       };
     });
+  if (!harbours.length) throw new Error('Havneguide catalog returned no valid harbours');
+  return harbours;
 }
 
 export class HavneClient {
   private cache?: { at: number; harbours: DanishHarbour[] };
+  private inflight?: Promise<DanishHarbour[]>;
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async listAll(): Promise<DanishHarbour[]> {
     if (this.cache && Date.now() - this.cache.at < CACHE_TTL_MS) return this.cache.harbours;
-    const res = await this.fetchImpl(
-      HAVNEGUIDE_URL,
-      withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } }),
-    );
-    if (!res.ok) throw new Error(`Havneguide.dk answered HTTP ${res.status}`);
-    const harbours = parseHavneguideHtml(await res.text());
-    this.cache = { at: Date.now(), harbours };
-    return harbours;
+    if (this.inflight) return this.inflight;
+
+    const run = (async () => {
+      const res = await this.fetchImpl(
+        HAVNEGUIDE_URL,
+        withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } }),
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Havneguide.dk answered HTTP ${res.status}`);
+      }
+      const harbours = parseHavneguideHtml(await res.text());
+      if (harbours.length > 0) {
+        this.cache = { at: Date.now(), harbours };
+      }
+      return harbours;
+    })();
+
+    this.inflight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.inflight === run) this.inflight = undefined;
+    }
   }
 
   async search(opts: {

@@ -144,7 +144,7 @@ export function resolvePublicBundle(raw: string | undefined): PublicBundleName |
   const v = (raw ?? '').trim().toLowerCase();
   if (!v) return undefined;
   if (v === 'all' || v === '*') return 'all';
-  return BUNDLE_ALIASES[v];
+  return Object.hasOwn(BUNDLE_ALIASES, v) ? BUNDLE_ALIASES[v] : undefined;
 }
 
 export type PublicSelectionResult =

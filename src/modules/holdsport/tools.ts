@@ -4,7 +4,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { formatCopenhagenDateTime } from '../../core/format.js';
 import { fail, ok } from '../../core/result.js';
-import { DECLINE_REASONS, HoldsportActivity, HoldsportClient, memberName } from './client.js';
+import {
+  DECLINE_REASONS,
+  HoldsportActivity,
+  HoldsportClient,
+  HoldsportError,
+  memberName,
+  userAnswerForActivity,
+} from './client.js';
 
 function renderActivity(a: HoldsportActivity): string {
   const when = a.starttime ? formatCopenhagenDateTime(a.starttime) : '?';
@@ -197,7 +204,14 @@ export function registerHoldsportTools(
             return ok(`PREVIEW: Sign up ${memberName(member)} for "${act.name}" (${act.starttime ? formatCopenhagenDateTime(act.starttime) : '?'}) on ${t.name}. Pass confirm=true after user approval.`);
           }
           await c.join(activityId, member.id);
-          return ok(`Signed up ${memberName(member)} for "${act.name}" (${activityId}).`);
+          const after = await c.activity(t.id, activityId);
+          const verified = userAnswerForActivity(after, member.id);
+          if (!verified || verified.trim().toLowerCase() !== 'tilmeldt') {
+            throw new HoldsportError(
+              `Sign-up for ${memberName(member)} (id=${member.id}) on "${act.name}" [${activityId}] could not be verified: current status is ${verified ?? 'Unanswered'}.`,
+            );
+          }
+          return ok(`Signed up ${memberName(member)} (id=${member.id}) for "${act.name}" [${activityId}]. Verified status: ${verified}.`);
         } catch (e) {
           return fail(e);
         }
@@ -210,7 +224,7 @@ export function registerHoldsportTools(
       'holdsport_decline',
       {
         title: 'Decline (Afmeld) a Holdsport activity',
-        description: `Decline a Holdsport activity with a required reason (e.g. ${DECLINE_REASONS.join(', ')}). Previews first; pass confirm=true only after user approval.`,
+        description: `Decline a Holdsport activity with a required reason (e.g. ${DECLINE_REASONS.join(', ')}). Always acts as the logged-in account, skips if already declined, previews first, and verifies afterwards; pass confirm=true only after user approval.`,
         inputSchema: {
           team: z.union([z.string(), z.number()]),
           activityId: z.number().int().positive(),
@@ -224,11 +238,33 @@ export function registerHoldsportTools(
           const c = getClient();
           const t = await c.findTeam(team);
           const act = await c.activity(t.id, activityId);
+          const authUid = await c.authenticatedUserId(t.id);
+          let who = c.username;
+          if (authUid !== undefined) {
+            const members = await c.members(t.id).catch(() => []);
+            const authMember = members.find((m) => m.id === authUid);
+            who = authMember ? `${memberName(authMember)} (id=${authUid})` : `${c.username} (id=${authUid})`;
+            const current = userAnswerForActivity(act, authUid);
+            if (current && current.trim().toLowerCase() === 'afmeldt') {
+              return ok(`Already declined (no change sent): ${who} is already Afmeldt for "${act.name}" [${activityId}] on ${t.name}.`);
+            }
+          }
           if (!confirm) {
-            return ok(`PREVIEW: Decline "${act.name}" (${act.starttime ? formatCopenhagenDateTime(act.starttime) : '?'}) on ${t.name} with reason "${reason}". Pass confirm=true after user approval.`);
+            return ok(`PREVIEW: Decline "${act.name}" (${act.starttime ? formatCopenhagenDateTime(act.starttime) : '?'}) on ${t.name} for logged-in account ${who} with reason "${reason}". Pass confirm=true after user approval.`);
           }
           await c.decline(activityId, reason);
-          return ok(`Declined "${act.name}" (${activityId}) with reason "${reason}".`);
+          let verifiedNote = 'Verified on website: not_attending.';
+          if (authUid !== undefined) {
+            const after = await c.activity(t.id, activityId).catch(() => undefined);
+            const apiStatus = after ? userAnswerForActivity(after, authUid) : undefined;
+            if (apiStatus && apiStatus.trim().toLowerCase() !== 'afmeldt') {
+              throw new HoldsportError(
+                `Decline for ${who} on "${act.name}" [${activityId}] could not be verified: current status is ${apiStatus}.`,
+              );
+            }
+            if (apiStatus) verifiedNote = `Verified status: ${apiStatus}.`;
+          }
+          return ok(`Declined "${act.name}" [${activityId}] for ${who} with reason "${reason}". ${verifiedNote}`);
         } catch (e) {
           return fail(e);
         }

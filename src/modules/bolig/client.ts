@@ -286,7 +286,7 @@ export function normalizeAddressTypes(raw?: string): string | undefined {
   for (const part of raw.split(',')) {
     const k = part.trim().toLowerCase();
     if (!k) continue;
-    const mapped = TYPE_ALIASES[k] ?? k;
+    const mapped = Object.hasOwn(TYPE_ALIASES, k) ? TYPE_ALIASES[k]! : k;
     for (const piece of mapped.split(',')) {
       if (piece && !out.includes(piece)) out.push(piece);
     }
@@ -325,15 +325,20 @@ export function formatAddressLine(a?: {
   return [[street, unit].filter(Boolean).join(', '), post].filter(Boolean).join(', ');
 }
 
-function extractJsonLdBlocks(html: string): unknown[] {
-  const out: unknown[] = [];
+function extractJsonLdBlocks(html: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
   const re = /<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(html)) !== null) {
     try {
       const parsed = JSON.parse(m[1]!.trim()) as unknown;
-      if (Array.isArray(parsed)) out.push(...parsed);
-      else out.push(parsed);
+      if (Array.isArray(parsed)) {
+        for (const el of parsed) {
+          if (el && typeof el === 'object' && !Array.isArray(el)) out.push(el as Record<string, unknown>);
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        out.push(parsed as Record<string, unknown>);
+      }
     } catch {
       // ignore malformed ld+json block
     }
@@ -342,7 +347,7 @@ function extractJsonLdBlocks(html: string): unknown[] {
 }
 
 export function parseRentalMarketStats(blocks: Record<string, unknown>[]): RentalMarketStats | undefined {
-  const place = blocks.find((b) => b['@type'] === 'Place');
+  const place = blocks.find((b) => b && typeof b === 'object' && b['@type'] === 'Place');
   const dataset = place?.subjectOf as
     | {
         dateModified?: string;
@@ -353,8 +358,14 @@ export function parseRentalMarketStats(blocks: Record<string, unknown>[]): Renta
   if (!vars.length) return undefined;
 
   const num = (v: unknown): number | undefined => {
-    const n = typeof v === 'number' ? v : Number(v);
-    return Number.isFinite(n) ? n : undefined;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (!trimmed) return undefined;
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : undefined;
+    }
+    return undefined;
   };
 
   const stats: RentalMarketStats = {
@@ -363,6 +374,7 @@ export function parseRentalMarketStats(blocks: Record<string, unknown>[]): Renta
   };
 
   for (const item of vars) {
+    if (!item || typeof item !== 'object') continue;
     const name = String(item.name ?? '').toLowerCase();
     const val = num(item.value);
     if (val === undefined) continue;
@@ -492,8 +504,15 @@ export class BoligClient {
       headers: { 'user-agent': UA, accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`Boligsiden answered HTTP ${res.status}`);
-    return (await res.json()) as T;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Boligsiden answered HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as unknown;
+    if (!data || typeof data !== 'object') {
+      throw new Error('Boligsiden returned an invalid JSON payload.');
+    }
+    return data as T;
   }
 
   async searchCases(params: BoligSearchParams): Promise<{ totalHits: number; cases: BoligCase[] }> {
@@ -517,8 +536,8 @@ export class BoligClient {
 
     const data = await this.get<{ totalHits?: number; cases?: BoligCase[] | null }>(`/search/cases?${qs}`);
     return {
-      totalHits: data.totalHits ?? 0,
-      cases: data.cases ?? [],
+      totalHits: typeof data.totalHits === 'number' ? data.totalHits : 0,
+      cases: Array.isArray(data.cases) ? data.cases : [],
     };
   }
 
@@ -545,7 +564,16 @@ export class BoligClient {
         headers: { 'user-agent': UA, accept: 'application/json' },
         signal: AbortSignal.timeout(12_000),
       });
-      if (res.ok) return (await res.json()) as BoligAddress;
+      if (res.ok) {
+        const data = (await res.json()) as unknown;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error('Boligsiden BBR returned an invalid response.');
+        }
+        return data as BoligAddress;
+      }
+      await res.body?.cancel().catch(() => undefined);
+      if (res.status === 404) continue;
+      throw new Error(`Boligsiden answered HTTP ${res.status}`);
     }
     throw new Error(
       `No residential BBR/Boligsiden record found for "${trimmed}" (commercial/municipal buildings are not indexed on Boligsiden).`,
@@ -567,7 +595,8 @@ export class BoligClient {
       throw new Error('Please provide a Danish postcode (e.g. "2100", "8000") or city name (e.g. "København", "Aarhus").');
     }
 
-    const typeSeg = RENTAL_TYPE_PATH[(opts.type ?? 'alle').trim().toLowerCase()] ?? 'lejeboliger';
+    const typeKey = (opts.type ?? 'alle').trim().toLowerCase();
+    const typeSeg = Object.hasOwn(RENTAL_TYPE_PATH, typeKey) ? RENTAL_TYPE_PATH[typeKey]! : 'lejeboliger';
     const url = `${LEJEBOLIG_BASE}/${typeSeg}/${encodeURIComponent(slug)}`;
     const { res, finalUrl: guardedUrl } = await fetchWithRedirectGuard(
       this.fetchImpl,
@@ -576,12 +605,16 @@ export class BoligClient {
       { allowedHostPattern: LEJEBOLIG_HOST_RE, label: 'Lejebolig.dk', timeoutMs: 12_000 },
     );
     if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
       throw new Error(`No rental listings page found on Lejebolig.dk for "${zipCode ?? rawCity}".`);
     }
-    if (!res.ok) throw new Error(`Lejebolig.dk answered HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Lejebolig.dk answered HTTP ${res.status}`);
+    }
     const html = await res.text();
     const finalUrl = res.url || guardedUrl;
-    const blocks = extractJsonLdBlocks(html) as Record<string, unknown>[];
+    const blocks = extractJsonLdBlocks(html);
 
     const col = blocks.find((b) => b['@type'] === 'CollectionPage');
     const faq = blocks.find((b) => b['@type'] === 'FAQPage');
@@ -597,25 +630,30 @@ export class BoligClient {
           { allowedHostPattern: LEJEBOLIG_HOST_RE, label: 'Lejebolig.dk', timeoutMs: 10_000 },
         );
         if (statsRes.ok) {
-          const statsBlocks = extractJsonLdBlocks(await statsRes.text()) as Record<string, unknown>[];
+          const statsBlocks = extractJsonLdBlocks(await statsRes.text());
           marketStats = parseRentalMarketStats(statsBlocks);
+        } else {
+          await statsRes.body?.cancel().catch(() => undefined);
         }
       } catch {
         // non-fatal: return listings even if stats sub-fetch fails
       }
     }
 
-    const mainEntity = col?.mainEntity as { numberOfItems?: number; itemListElement?: { name?: string; url?: string }[] } | undefined;
-    const rawItems = mainEntity?.itemListElement ?? [];
+    const mainEntity = col?.mainEntity as { numberOfItems?: number; itemListElement?: unknown } | undefined;
+    const rawItems = Array.isArray(mainEntity?.itemListElement) ? mainEntity.itemListElement : [];
     const items: RentalHit[] = rawItems
-      .filter((x) => x.name && x.url)
+      .filter(
+        (x): x is { name: unknown; url: unknown } =>
+          Boolean(x && typeof x === 'object' && (x as { name?: unknown }).name && (x as { url?: unknown }).url),
+      )
       .slice(0, Math.min(Math.max(opts.limit ?? 10, 1), 25))
       .map((x) => ({ name: String(x.name), url: String(x.url) }));
 
     let marketNote: string | undefined;
     const faqArr = Array.isArray(faq?.mainEntity) ? (faq.mainEntity as { acceptedAnswer?: { text?: string } }[]) : [];
     const firstAns = faqArr[0]?.acceptedAnswer?.text;
-    if (firstAns) {
+    if (typeof firstAns === 'string' && firstAns) {
       marketNote = firstAns.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
     }
 
@@ -641,7 +679,26 @@ export class BoligClient {
     } catch {
       throw new Error('Expected a Lejebolig.dk listing URL starting with https://www.lejebolig.dk/lejebolig/...');
     }
-    if (!parsed.pathname.startsWith('/lejebolig/') || parsed.pathname.includes('..')) {
+    const rawPath = trimmed.replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0] ?? '';
+    let decodedRawPath: string;
+    let decodedPath: string;
+    try {
+      decodedRawPath = decodeURIComponent(rawPath);
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      throw new Error('Expected a Lejebolig.dk listing URL starting with https://www.lejebolig.dk/lejebolig/...');
+    }
+    if (
+      !decodedPath.startsWith('/lejebolig/') ||
+      rawPath.includes('..') ||
+      rawPath.includes('\\') ||
+      decodedRawPath.includes('..') ||
+      decodedRawPath.includes('\\') ||
+      decodedPath.includes('..') ||
+      decodedPath.includes('\\') ||
+      parsed.pathname.includes('..') ||
+      parsed.pathname.includes('\\')
+    ) {
       throw new Error('Expected a Lejebolig.dk listing URL starting with https://www.lejebolig.dk/lejebolig/...');
     }
     const { res } = await fetchWithRedirectGuard(
@@ -650,9 +707,12 @@ export class BoligClient {
       { headers: { 'user-agent': UA, accept: 'text/html' } },
       { allowedHostPattern: LEJEBOLIG_HOST_RE, label: 'Lejebolig.dk', timeoutMs: 12_000 },
     );
-    if (!res.ok) throw new Error(`Lejebolig.dk listing answered HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`Lejebolig.dk listing answered HTTP ${res.status}`);
+    }
     const html = await res.text();
-    const blocks = extractJsonLdBlocks(html) as Record<string, unknown>[];
+    const blocks = extractJsonLdBlocks(html);
     const listing = blocks.find((b) => b['@type'] === 'RealEstateListing');
     if (!listing) throw new Error('Could not find structured RealEstateListing metadata on that Lejebolig.dk page.');
 
@@ -693,8 +753,12 @@ export class BoligClient {
     const headers = { accept: 'application/json;v=1', 'user-agent': UA };
     const fetchJson = async <T>(url: string): Promise<T> => {
       const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) throw new Error(`Totalkredit/Nykredit rates API answered HTTP ${res.status}`);
-      return (await res.json()) as T;
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Totalkredit/Nykredit rates API answered HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as unknown;
+      return (data && typeof data === 'object' ? data : {}) as T;
     };
 
     const [fixedRes, floatRes, adjRes] = await Promise.all([
@@ -708,6 +772,7 @@ export class BoligClient {
     ]);
 
     const mapBond = (category: 'fixed' | 'floating', b: RawNykreditBond): MortgageBondRate | null => {
+      if (!b || typeof b !== 'object') return null;
       const coupon = b.interestRateInformation?.interestRate?.percentage;
       if (typeof coupon !== 'number' || !Number.isFinite(coupon)) return null;
       const name = b.characteristics?.loanTypeDisplayName ?? b.isinCode ?? 'Realkreditlån';
@@ -729,18 +794,21 @@ export class BoligClient {
       };
     };
 
-    const fixed = (fixedRes.bondProductsAndPrices ?? [])
+    const fixedRaw = Array.isArray(fixedRes.bondProductsAndPrices) ? fixedRes.bondProductsAndPrices : [];
+    const fixed = fixedRaw
       .map((b) => mapBond('fixed', b))
       .filter((b): b is MortgageBondRate => b !== null && (b.offerPrice ?? 100) >= 85)
       .sort((a, b) => (b.tenorYears ?? 0) - (a.tenorYears ?? 0) || (a.interestOnlyYears ?? 0) - (b.interestOnlyYears ?? 0) || b.couponPct - a.couponPct);
 
-    const floating = (floatRes.bondProductsAndPrices ?? [])
+    const floatRaw = Array.isArray(floatRes.bondProductsAndPrices) ? floatRes.bondProductsAndPrices : [];
+    const floating = floatRaw
       .map((b) => mapBond('floating', b))
       .filter((b): b is MortgageBondRate => b !== null)
       .sort((a, b) => a.couponPct - b.couponPct);
 
-    const adjustable: MortgageAdjustRate[] = (adjRes.loanProductsAndPrices ?? [])
-      .filter((l) => typeof l.cashInterestRate?.percentage === 'number')
+    const adjRaw = Array.isArray(adjRes.loanProductsAndPrices) ? adjRes.loanProductsAndPrices : [];
+    const adjustable: MortgageAdjustRate[] = adjRaw
+      .filter((l): l is RawNykreditLoan => Boolean(l && typeof l === 'object' && typeof l.cashInterestRate?.percentage === 'number'))
       .map((l) => {
         const name = l.loanTypeDisplayName ?? 'Tilpasningslån';
         return {
@@ -759,7 +827,9 @@ export class BoligClient {
       floating,
       adjustable,
     };
-    this.mortgageCache = { at: Date.now(), data: snapshot };
+    if (fixed.length > 0 || floating.length > 0 || adjustable.length > 0) {
+      this.mortgageCache = { at: Date.now(), data: snapshot };
+    }
     return snapshot;
   }
 }

@@ -24,7 +24,7 @@ const HELP = `aula-mcp ${VERSION}: MCP server for Aula (Danish school and daycar
 
 Usage:
   aula-mcp                 Run the MCP server on stdio (what MCP clients start)
-  aula-mcp login [--username <mitid-user>] [--method app|token]
+  dk-mcp login aula [--username <mitid-user>] [--method app|token]
                            Log in with MitID (QR/OTP in the MitID app, or code token + password)
   aula-mcp status          Show login state and the children on the account
   aula-mcp doctor          Call every endpoint once and report what works
@@ -212,7 +212,7 @@ async function askHidden(prompt: string, controller: AbortController): Promise<s
 async function statusCommand(): Promise<number> {
   const record = await loadRecord();
   if (!record) {
-    console.log('Not logged in. Run: aula-mcp login');
+    console.log('Not logged in. Run: dk-mcp login aula');
     return 1;
   }
   const session = new TokenSession();

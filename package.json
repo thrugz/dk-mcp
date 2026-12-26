@@ -2,7 +2,7 @@
   "name": "dk-mcp",
   "mcpName": "io.github.thrugz/dk-mcp",
   "version": "0.2.0",
-  "description": "One MCP server for everyday life in Denmark (39 modules): 34 public zero-auth modules (65 tools) at https://dkmcp.dk/mcp (DBA, Theta, GulogGratis, Danske Priser, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Domsdatabasen, Statstidende, FindSmiley, Udinaturen Shelters, Arter.dk & Svampeatlas, Havneguide, Storebælt/Øresund, Nettariffer & Fjernvarme, Min.Medicin.dk, Bibliotek.dk, Offentlige Udbud, Bruun Rasmussen, Affald, Svømmehaller, Elpriser, CVR, Adressevælger, DMI, DR, Folketinget, DST, REMA 1000) + 100% local personal accounts (Bank PSD2, Aula, Holdsport, Nemlig, Theta personal, Oase).",
+  "description": "One MCP server for everyday life in Denmark (40 modules): 34 public zero-auth modules (66 tools) at https://dkmcp.dk/mcp (DBA, Theta, GulogGratis, Danske Priser, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Domsdatabasen, Statstidende, FindSmiley, Udinaturen Shelters, Arter.dk & Svampeatlas, Havneguide, Storebælt/Øresund, Nettariffer & Fjernvarme, Min.Medicin.dk, Bibliotek.dk, Offentlige Udbud, Bruun Rasmussen, Affald, Svømmehaller, Elpriser, CVR, Adressevælger, DMI, DR, Folketinget, DST, REMA 1000) + 100% local personal accounts (Bank PSD2, Aula, Holdsport, Nemlig, Theta personal, Oase, Tradera).",
   "main": "dist/index.js",
   "bin": {
     "dk-mcp": "dist/index.js"

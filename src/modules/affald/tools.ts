@@ -13,7 +13,7 @@ export function registerAffaldTools(server: McpServer, client: AffaldClient = ne
       description:
         'Find out which of Denmark’s 10 official Miljøstyrelsen waste fractions (Mad, Papir, Pap, Metal, Glas, Plast, Mad- og drikkekartoner, Farligt affald, Tekstilaffald, Restaffald + Elektronik) a household item belongs to — e.g. "Pringles-rør", "pizzabakke", "mælkekarton", "batterier", "stegepande", "porcelæn", "hullede strømper".',
       inputSchema: {
-        item: z.string().min(2).describe('Item to sort in Danish or English, e.g. "Pringles-rør", "pizzabakke", "mælkekarton", "LED-pære", "porcelæn"'),
+        item: z.string().trim().min(2).max(200).describe('Item to sort in Danish or English, e.g. "Pringles-rør", "pizzabakke", "mælkekarton", "LED-pære", "porcelæn"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -48,7 +48,7 @@ export function registerAffaldTools(server: McpServer, client: AffaldClient = ne
       description:
         'Find Danish municipal recycling centers (genbrugspladser / nærgenbrugsstationer) by city, municipality, or postcode via OpenStreetMap Denmark.',
       inputSchema: {
-        place: z.string().min(2).describe('Danish city, municipality, or postcode — e.g. "København", "Aarhus", "Odense", "Roskilde", "Aalborg"'),
+        place: z.string().trim().min(2).max(200).describe('Danish city, municipality, or postcode — e.g. "København", "Aarhus", "Odense", "Roskilde", "Aalborg"'),
         limit: z.number().int().min(1).max(15).default(8),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

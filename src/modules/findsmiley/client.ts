@@ -9,12 +9,14 @@
  *   - Individual establishment smiley ratings include the date of the latest inspection & official report link.
  */
 
-import { withTimeoutInit } from '../../core/http-guard.js';
+import { readTextBounded, withTimeoutInit } from '../../core/http-guard.js';
 
 const SMILEY_XML_URL = 'https://pub.fvst.dk/publikationer/Smileydata.xml';
 const UA = 'dk-mcp/0.2 (+https://dkmcp.dk)';
 const CACHE_TTL_MS = 12 * 60 * 60_000;
 const FETCH_TIMEOUT_MS = 35_000;
+export const MAX_SMILEY_STREAM_BYTES = 120 * 1024 * 1024;
+export const MAX_SMILEY_ROW_BYTES = 64 * 1024;
 
 export interface SmileyRecord {
   id: string;
@@ -30,6 +32,8 @@ export interface SmileyRecord {
   elite?: boolean;
   url: string;
   searchKey: string;
+  normName: string;
+  locKey: string;
 }
 
 export const SMILEY_LABELS: Record<number, string> = {
@@ -49,6 +53,21 @@ export function normalizeSmileyQuery(s: string): string {
     .trim();
 }
 
+function safeCodePoint(cp: number, fallback: string): string {
+  return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : fallback;
+}
+
+export function decodeSmileyXmlEntities(s: string): string {
+  return s
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (m, n) => safeCodePoint(Number(n), m))
+    .replace(/&#x([0-9a-fA-F]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m))
+    .replace(/&amp;/g, '&');
+}
+
 function xmlTag(block: string, tag: string): string | undefined {
   const open = `<${tag}>`;
   const i = block.indexOf(open);
@@ -56,14 +75,7 @@ function xmlTag(block: string, tag: string): string | undefined {
   const start = i + open.length;
   const end = block.indexOf(`</${tag}>`, start);
   if (end < 0) return undefined;
-  const val = block
-    .slice(start, end)
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .trim();
+  const val = decodeSmileyXmlEntities(block.slice(start, end)).trim();
   return val || undefined;
 }
 
@@ -107,6 +119,8 @@ export function parseSmileyRow(rowXml: string): SmileyRecord | undefined {
 
   const latest = history[0];
   const url = xmlTag(rowXml, 'URL') ?? `https://www.findsmiley.dk/${id}`;
+  const normName = normalizeSmileyQuery(name);
+  const locKey = normalizeSmileyQuery([postcode, city, address].filter(Boolean).join(' '));
   const searchKey = normalizeSmileyQuery([name, address, postcode, city, cvr, industry].filter(Boolean).join(' '));
 
   return {
@@ -123,21 +137,37 @@ export function parseSmileyRow(rowXml: string): SmileyRecord | undefined {
     elite: eliteRaw === '1' || /^true$/i.test(eliteRaw ?? ''),
     url,
     searchKey,
+    normName,
+    locKey,
   };
 }
 
 /** Stream-parse `<Row>...</Row>` blocks without holding the full 60 MB XML string in memory. */
-export async function parseSmileyXmlStream(body: ReadableStream<Uint8Array>): Promise<SmileyRecord[]> {
+export async function parseSmileyXmlStream(
+  body: ReadableStream<Uint8Array>,
+  opts: { maxBytes?: number; maxRowBytes?: number } = {},
+): Promise<SmileyRecord[]> {
+  const maxBytes = opts.maxBytes ?? MAX_SMILEY_STREAM_BYTES;
+  const maxRowBytes = opts.maxRowBytes ?? MAX_SMILEY_ROW_BYTES;
   const records: SmileyRecord[] = [];
   const decoder = new TextDecoder('utf-8');
   let buf = '';
+  let totalBytes = 0;
   const reader = body.getReader();
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (value) buf += decoder.decode(value, { stream: !done });
-      else if (done) buf += decoder.decode();
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`Fødevarestyrelsen Smileydata XML exceeded maximum stream size (${maxBytes} bytes).`);
+        }
+        buf += decoder.decode(value, { stream: !done });
+      } else if (done) {
+        buf += decoder.decode();
+      }
 
       let searchFrom = 0;
       while (true) {
@@ -146,8 +176,16 @@ export async function parseSmileyXmlStream(body: ReadableStream<Uint8Array>): Pr
         const end = buf.indexOf('</Row>', start + 5);
         if (end < 0) {
           buf = buf.slice(start);
+          if (buf.length > maxRowBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error(`Fødevarestyrelsen Smileydata <Row> exceeded maximum buffer size (${maxRowBytes} bytes).`);
+          }
           searchFrom = -1;
           break;
+        }
+        if (end + 6 - start > maxRowBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`Fødevarestyrelsen Smileydata <Row> exceeded maximum buffer size (${maxRowBytes} bytes).`);
         }
         const rec = parseSmileyRow(buf.slice(start + 5, end));
         if (rec) records.push(rec);
@@ -161,19 +199,31 @@ export async function parseSmileyXmlStream(body: ReadableStream<Uint8Array>): Pr
       if (done) break;
     }
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
   }
   return records;
 }
 
-export function parseSmileyXmlText(xml: string): SmileyRecord[] {
+export function parseSmileyXmlText(xml: string, maxRowBytes = MAX_SMILEY_ROW_BYTES): SmileyRecord[] {
   const records: SmileyRecord[] = [];
   let pos = 0;
   while (true) {
     const start = xml.indexOf('<Row>', pos);
     if (start < 0) break;
     const end = xml.indexOf('</Row>', start + 5);
-    if (end < 0) break;
+    if (end < 0) {
+      if (xml.length - start > maxRowBytes) {
+        throw new Error(`Fødevarestyrelsen Smileydata <Row> exceeded maximum buffer size (${maxRowBytes} bytes).`);
+      }
+      break;
+    }
+    if (end + 6 - start > maxRowBytes) {
+      throw new Error(`Fødevarestyrelsen Smileydata <Row> exceeded maximum buffer size (${maxRowBytes} bytes).`);
+    }
     const rec = parseSmileyRow(xml.slice(start + 5, end));
     if (rec) records.push(rec);
     pos = end + 6;
@@ -198,10 +248,27 @@ export class FindSmileyClient {
         SMILEY_XML_URL,
         withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/xml,text/xml' } }, FETCH_TIMEOUT_MS),
       );
-      if (!res.ok) throw new Error(`Fødevarestyrelsen Smileydata answered HTTP ${res.status}`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Fødevarestyrelsen Smileydata answered HTTP ${res.status}`);
+      }
+      const cl = res.headers.get('content-length');
+      if (cl !== null && cl.trim() !== '') {
+        const declared = Number(cl);
+        if (Number.isFinite(declared) && declared > MAX_SMILEY_STREAM_BYTES) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(
+            `Fødevarestyrelsen Smileydata XML exceeded maximum stream size (declared ${declared} bytes, max ${MAX_SMILEY_STREAM_BYTES}).`,
+          );
+        }
+      }
       const updatedHeader = res.headers.get('last-modified') ?? undefined;
-      const records = res.body ? await parseSmileyXmlStream(res.body) : parseSmileyXmlText(await res.text());
-      this.cache = { at: Date.now(), updatedHeader, records };
+      const records = res.body
+        ? await parseSmileyXmlStream(res.body)
+        : parseSmileyXmlText(await readTextBounded(res, MAX_SMILEY_STREAM_BYTES, 'Fødevarestyrelsen Smileydata'));
+      if (Array.isArray(records) && records.length > 0) {
+        this.cache = { at: Date.now(), updatedHeader, records };
+      }
       return { updatedHeader, records };
     })().finally(() => {
       this.inflight = undefined;
@@ -217,29 +284,31 @@ export class FindSmileyClient {
     smiley?: number;
     limit?: number;
   }): Promise<{ totalMatched: number; updatedHeader?: string; items: SmileyRecord[] }> {
-    const { updatedHeader, records } = await this.loadIndex();
     const limit = Math.min(Math.max(opts.limit ?? 10, 1), 25);
-    const cvrClean = opts.cvr?.replace(/\D/g, '');
-    const qTokens = opts.query ? normalizeSmileyQuery(opts.query).split(' ').filter(Boolean) : [];
+    const cvrClean = opts.cvr?.replace(/\D/g, '') || '';
+    const qNorm = opts.query ? normalizeSmileyQuery(opts.query) : '';
+    const qTokens = qNorm ? qNorm.split(' ').filter(Boolean) : [];
     const locTokens = opts.cityOrPostcode ? normalizeSmileyQuery(opts.cityOrPostcode).split(' ').filter(Boolean) : [];
+
+    if (!cvrClean && qTokens.length === 0 && locTokens.length === 0 && opts.smiley === undefined) {
+      throw new Error('Provide at least one non-empty filter: query, cityOrPostcode, cvr (digits), or smiley (1–4).');
+    }
+
+    const { updatedHeader, records } = await this.loadIndex();
 
     const matched: SmileyRecord[] = [];
     for (const r of records) {
       if (cvrClean && r.cvr !== cvrClean) continue;
       if (opts.smiley !== undefined && r.latestSmiley !== opts.smiley) continue;
-      if (locTokens.length) {
-        const locHay = normalizeSmileyQuery([r.postcode, r.city, r.address].filter(Boolean).join(' '));
-        if (!locTokens.every((t) => locHay.includes(t))) continue;
-      }
+      if (locTokens.length && !locTokens.every((t) => r.locKey.includes(t))) continue;
       if (qTokens.length && !qTokens.every((t) => r.searchKey.includes(t))) continue;
       matched.push(r);
     }
 
     // Prefer establishments with an actual smiley rating & name match
-    const qNorm = opts.query ? normalizeSmileyQuery(opts.query) : '';
     matched.sort((a, b) => {
-      const aExact = qNorm && normalizeSmileyQuery(a.name) === qNorm ? 1 : 0;
-      const bExact = qNorm && normalizeSmileyQuery(b.name) === qNorm ? 1 : 0;
+      const aExact = qNorm && a.normName === qNorm ? 1 : 0;
+      const bExact = qNorm && b.normName === qNorm ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
       const aHas = a.latestSmiley !== undefined ? 1 : 0;
       const bHas = b.latestSmiley !== undefined ? 1 : 0;

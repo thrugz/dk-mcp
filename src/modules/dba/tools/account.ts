@@ -48,20 +48,20 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
     },
     async () => {
       try {
-        const writeLine = `Write tools: ${opts.writeEnabled ? 'enabled (DBA_ENABLE_WRITE=1)' : 'disabled (read-only mode; set DBA_ENABLE_WRITE=1 to draft, publish, edit, or reply)'}`;
+        const writeLine = `Write tools: ${opts.writeEnabled ? 'enabled (DBA_ENABLE_WRITE=1 or DK_ENABLE_WRITE=1)' : 'disabled (read-only mode; set DBA_ENABLE_WRITE=1 or DK_ENABLE_WRITE=1 to draft, publish, edit, or reply)'}`;
         const saved = await loadSession().catch((e) => {
           return { error: (e as Error).message };
         });
         if (!saved) {
           opts.session?.reset();
-          clearUserIdCache();
+          clearUserIdCache(http);
           return ok(
             [
               'Login: not logged in (no saved session).',
               writeLine,
               opts.allowLocalLogin
-                ? 'Call dba_login to open your browser and sign in to DBA.dk, or run `dba-mcp login` in a terminal.'
-                : 'Run `dba-mcp login` in a terminal to sign in.',
+                ? 'Call dba_login to open your browser and sign in to DBA.dk, or run `dk-mcp login dba` in a terminal.'
+                : 'Run `dk-mcp login dba` in a terminal to sign in.',
             ].join('\n'),
           );
         }
@@ -69,7 +69,7 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
           return ok([`Login: session file could not be opened (${saved.error}).`, writeLine].join('\n'));
         }
         opts.session?.reset();
-        clearUserIdCache();
+        clearUserIdCache(http);
         try {
           const r = await listMyAds(http, { facet: 'ALL', limit: 1 });
           const counts = r.facets.map((f) => `${f.label} ${f.total}`).join(', ');
@@ -86,8 +86,8 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
               `Login: session saved ${formatDate(saved.savedAt)}, but DBA rejected it (${(e as Error).message}).`,
               writeLine,
               opts.allowLocalLogin
-                ? 'Call dba_login to sign in again, or run `dba-mcp login` in a terminal.'
-                : 'Run `dba-mcp login` in a terminal to sign in again.',
+                ? 'Call dba_login to sign in again, or run `dk-mcp login dba` in a terminal.'
+                : 'Run `dk-mcp login dba` in a terminal to sign in again.',
             ].join('\n'),
           );
         }
@@ -118,7 +118,7 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
           const runLogin = opts.loginFn ?? (await import('../login.js')).login;
           await runLogin((line) => logs.push(line));
           opts.session?.reset();
-          clearUserIdCache();
+          clearUserIdCache(http);
           return ok(['Logged in to DBA.dk and saved encrypted session locally.', ...logs].join('\n'));
         } catch (e) {
           return fail(e);

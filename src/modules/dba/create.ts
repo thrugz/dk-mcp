@@ -13,7 +13,7 @@
  * A draft is only visible to the user (My items, "Kladde") until it is published.
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { EditorItem, getEditorItem, parseJson, renderViolations, Violation } from './account.js';
@@ -35,6 +35,74 @@ export const IMAGE_TYPES: Record<string, string> = {
 };
 export const MAX_IMAGES = 30;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+
+const HEIF_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'heim', 'heis', 'hevm', 'hevs']);
+const AVIF_BRANDS = new Set(['avif', 'avis']);
+
+/** Verify that the leading bytes of a file match the expected image format for its extension. */
+export function matchesImageMagic(ext: string, buf: Buffer): boolean {
+  const lower = ext.toLowerCase();
+  switch (lower) {
+    case '.jpg':
+    case '.jpeg':
+      return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    case '.png':
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    case '.gif': {
+      if (buf.length < 6) return false;
+      const head = buf.subarray(0, 6).toString('ascii');
+      return head === 'GIF87a' || head === 'GIF89a';
+    }
+    case '.webp':
+      return (
+        buf.length >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case '.heic':
+    case '.heif': {
+      if (buf.length < 12 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') return false;
+      const major = buf.subarray(8, 12).toString('ascii');
+      if (HEIF_BRANDS.has(major)) return true;
+      for (let off = 16; off + 4 <= Math.min(buf.length, 64); off += 4) {
+        if (HEIF_BRANDS.has(buf.subarray(off, off + 4).toString('ascii'))) return true;
+      }
+      return false;
+    }
+    case '.avif': {
+      if (buf.length < 12 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') return false;
+      const major = buf.subarray(8, 12).toString('ascii');
+      if (AVIF_BRANDS.has(major)) return true;
+      for (let off = 16; off + 4 <= Math.min(buf.length, 64); off += 4) {
+        if (AVIF_BRANDS.has(buf.subarray(off, off + 4).toString('ascii'))) return true;
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+async function readImageHeader(path: string): Promise<Buffer> {
+  const fh = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(64);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
 
 export interface DraftInput {
   title?: string;
@@ -122,8 +190,9 @@ export async function expandImagePaths(paths: string[]): Promise<string[]> {
   const out: string[] = [];
   for (const p of paths) {
     if (!isAbsolute(p)) throw new DbaError(`Image path must be absolute: ${p}`);
-    const s = await stat(p).catch(() => undefined);
+    const s = await lstat(p).catch(() => undefined);
     if (!s) throw new DbaError(`Image not found: ${p}`);
+    if (s.isSymbolicLink()) throw new DbaError(`Refusing symbolic link for image upload: ${p}`);
     if (s.isDirectory()) {
       const names = (await readdir(p))
         .filter((n) => !n.startsWith('.') && IMAGE_TYPES[extname(n).toLowerCase()])
@@ -131,17 +200,29 @@ export async function expandImagePaths(paths: string[]): Promise<string[]> {
       if (names.length === 0) throw new DbaError(`No images (jpg, png, gif, webp, heic, avif) in ${p}`);
       for (const n of names) {
         const full = join(p, n);
-        const fs = await stat(full).catch(() => undefined);
-        if (!fs?.isFile()) throw new DbaError(`Image not found: ${full}`);
+        const fs = await lstat(full).catch(() => undefined);
+        if (!fs) throw new DbaError(`Image not found: ${full}`);
+        if (fs.isSymbolicLink()) throw new DbaError(`Refusing symbolic link for image upload: ${full}`);
+        if (!fs.isFile()) throw new DbaError(`Image not found: ${full}`);
         if (fs.size > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${n}`);
+        const ext = extname(full).toLowerCase();
+        const header = await readImageHeader(full);
+        if (!matchesImageMagic(ext, header)) {
+          throw new DbaError(`File contents do not match ${ext} image signature: ${n}`);
+        }
         out.push(full);
       }
     } else {
       if (!s.isFile()) throw new DbaError(`Image not found: ${p}`);
-      if (!IMAGE_TYPES[extname(p).toLowerCase()]) {
+      const ext = extname(p).toLowerCase();
+      if (!IMAGE_TYPES[ext]) {
         throw new DbaError(`Not a supported image (jpg, png, gif, webp, heic, avif): ${basename(p)}`);
       }
       if (s.size > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${basename(p)}`);
+      const header = await readImageHeader(p);
+      if (!matchesImageMagic(ext, header)) {
+        throw new DbaError(`File contents do not match ${ext} image signature: ${basename(p)}`);
+      }
       out.push(p);
     }
   }
@@ -155,14 +236,22 @@ export async function uploadImages(http: Http, id: string, paths: string[]): Pro
   const out: { uri: string; width?: number; height?: number }[] = [];
   for (const p of paths) {
     if (!isAbsolute(p)) throw new DbaError(`Image path must be absolute: ${p}`);
-    const type = IMAGE_TYPES[extname(p).toLowerCase()];
+    const ext = extname(p).toLowerCase();
+    const type = IMAGE_TYPES[ext];
     if (!type) throw new DbaError(`Not a supported image (jpg, png, gif, webp, heic, avif): ${basename(p)}`);
-    const s = await stat(p).catch(() => undefined);
-    if (!s?.isFile()) throw new DbaError(`Image not found: ${p}`);
+    const s = await lstat(p).catch(() => undefined);
+    if (!s) throw new DbaError(`Image not found: ${p}`);
+    if (s.isSymbolicLink()) throw new DbaError(`Refusing symbolic link for image upload: ${p}`);
+    if (!s.isFile()) throw new DbaError(`Image not found: ${p}`);
     if (s.size > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${basename(p)}`);
+    const buf = await readFile(p);
+    if (buf.length > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${basename(p)}`);
+    if (!matchesImageMagic(ext, buf)) {
+      throw new DbaError(`File contents do not match ${ext} image signature: ${basename(p)}`);
+    }
     const form = new FormData();
-    form.append('image', new Blob([await readFile(p)], { type }), basename(p));
-    const q = new URLSearchParams({ type, size: String(s.size) });
+    form.append('image', new Blob([buf], { type }), basename(p));
+    const q = new URLSearchParams({ type, size: String(buf.length) });
     const r = await http.authed('POST', `/recommerce/create/api/image/${id}?${q}`, {
       body: form,
       headers: { referer: `https://www.dba.dk/recommerce/create/${id}` },

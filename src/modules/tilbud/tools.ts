@@ -13,10 +13,20 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
       description:
         'Search active weekly flyers (tilbudsaviser) across Danish stores — Netto, REMA 1000, Føtex, Bilka, Lidl, Meny, SuperBrugsen, Kvickly, 365discount, jem & fix, Bauhaus, Jysk, Imerco, etc.',
       inputSchema: {
-        query: z.string().min(2).describe('Danish product search, e.g. "kaffe", "smør", "oksekød", "bleer", "øl"'),
-        city: z.string().optional().describe('Danish city for local stores (default: København), e.g. "Aarhus", "Odense", "Aalborg"'),
+        query: z.string().trim().min(2).max(200).describe('Danish product search, e.g. "kaffe", "smør", "oksekød", "bleer", "øl"'),
+        city: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Danish city for local stores (default: København), e.g. "Aarhus", "Odense", "Aalborg"'),
         radiusKm: z.number().min(1).max(100).default(15).describe('Search radius in km'),
-        store: z.string().optional().describe('Optional store filter, e.g. "Netto", "REMA", "Føtex", "Bilka", "Lidl"'),
+        store: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional store filter, e.g. "Netto", "REMA", "Føtex", "Bilka", "Lidl"'),
         limit: z.number().int().min(1).max(25).default(12),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -51,9 +61,14 @@ export function registerTilbudTools(server: McpServer, client: TilbudClient = ne
       title: 'List active Danish weekly flyers (tilbudsaviser)',
       description: 'List currently running weekly flyers (tilbudsaviser) from Danish supermarkets and retail chains.',
       inputSchema: {
-        city: z.string().optional().describe('Danish city (default: København)'),
+        city: z.string().trim().max(200).optional().describe('Danish city (default: København)'),
         radiusKm: z.number().min(1).max(100).default(15),
-        store: z.string().optional().describe('Optional store name filter, e.g. "Netto", "Bilka", "jem & fix"'),
+        store: z
+          .string()
+          .trim()
+          .max(200)
+          .optional()
+          .describe('Optional store name filter, e.g. "Netto", "Bilka", "jem & fix"'),
         limit: z.number().int().min(1).max(30).default(15),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

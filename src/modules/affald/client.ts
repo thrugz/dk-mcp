@@ -122,22 +122,49 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function hasWholeWord(text: string, word: string): boolean {
-  return new RegExp(`(?<![a-zæøå0-9])${escapeRe(word)}(?![a-zæøå0-9])`, 'i').test(text);
+function buildWholeWordRe(word: string): RegExp {
+  return new RegExp(`(?<![a-zæøå0-9])${escapeRe(word)}(?![a-zæøå0-9])`, 'i');
 }
 
+const PLAIN_TOKEN_RE = /^[a-zæøå0-9]+$/;
+
+interface CompiledWasteRule {
+  rule: WasteRule;
+  keywords: { kw: string; re: RegExp }[];
+  hay: string;
+  hayWords: Set<string>;
+}
+
+const COMPILED_WASTE_RULES: readonly CompiledWasteRule[] = DANISH_WASTE_RULES.map((rule) => {
+  const hay = `${rule.fraction} ${rule.englishName} ${rule.examples.join(' ')} ${rule.caveat ?? ''}`.toLowerCase();
+  const hayWords = new Set(hay.match(/[a-zæøå0-9]+/g) ?? []);
+  return {
+    rule,
+    keywords: rule.keywords.map((kw) => ({ kw, re: buildWholeWordRe(kw) })),
+    hay,
+    hayWords,
+  };
+});
+
 export function sortDanishWaste(item: string): WasteRule[] {
-  const q = item.trim().toLowerCase();
-  if (!q) return [];
-  const tokens = q.split(/[\s,./+-]+/).filter((t) => t.length >= 2);
+  const q = item.trim().slice(0, 200).toLowerCase();
+  if (q.length < 2) return [];
+  const tokens = q
+    .split(/[\s,./+-]+/)
+    .filter((t) => t.length >= 2)
+    .slice(0, 12);
+  const tokenMatchers = tokens.map((t) => ({
+    token: t,
+    re: PLAIN_TOKEN_RE.test(t) ? undefined : buildWholeWordRe(t),
+  }));
   const scored: { rule: WasteRule; score: number }[] = [];
 
-  for (const rule of DANISH_WASTE_RULES) {
+  for (const entry of COMPILED_WASTE_RULES) {
     let score = 0;
-    for (const kw of rule.keywords) {
+    for (const { kw, re } of entry.keywords) {
       if (q === kw) {
         score += 20;
-      } else if (hasWholeWord(q, kw)) {
+      } else if (re.test(q)) {
         score += 12;
       } else if (kw.length >= 4 && q.includes(kw)) {
         score += 10;
@@ -145,11 +172,11 @@ export function sortDanishWaste(item: string): WasteRule[] {
         score += 5;
       }
     }
-    const hay = `${rule.fraction} ${rule.englishName} ${rule.examples.join(' ')} ${rule.caveat ?? ''}`.toLowerCase();
-    for (const t of tokens) {
-      if (hasWholeWord(hay, t) || (t.length >= 4 && hay.includes(t))) score += 2;
+    for (const { token, re } of tokenMatchers) {
+      const wholeMatch = re ? re.test(entry.hay) : entry.hayWords.has(token);
+      if (wholeMatch || (token.length >= 4 && entry.hay.includes(token))) score += 2;
     }
-    if (score > 0) scored.push({ rule, score });
+    if (score > 0) scored.push({ rule: entry.rule, score });
   }
 
   return scored
@@ -164,7 +191,7 @@ export class AffaldClient {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async searchRecyclingCenters(place: string, limit = 8): Promise<RecyclingCenter[]> {
-    const clean = place.trim();
+    const clean = place.trim().slice(0, 200);
     if (!clean) return [];
     const cap = Math.min(Math.max(limit, 1), 15);
     const key = `${clean.toLowerCase()}:${cap}`;
@@ -177,34 +204,39 @@ export class AffaldClient {
       url,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`OpenStreetMap Nominatim answered HTTP ${res.status}`);
-    const body = (await res.json()) as {
-      osm_type?: string;
-      osm_id?: number;
-      name?: string;
-      display_name?: string;
-      lat?: string;
-      lon?: string;
-    }[];
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`OpenStreetMap Nominatim answered HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as unknown;
 
-    const centers: RecyclingCenter[] = (Array.isArray(body) ? body : []).map((r) => {
-      const latNum = Number(r.lat);
-      const lonNum = Number(r.lon);
-      const lat = Number.isFinite(latNum) ? latNum : 0;
-      const lon = Number.isFinite(lonNum) ? lonNum : 0;
-      return {
-        name: r.name || r.display_name?.split(',')[0] || 'Genbrugsplads',
-        displayName: r.display_name || r.name || 'Danmark',
-        lat,
-        lon,
-        osmUrl:
-          r.osm_type && r.osm_id
-            ? `https://www.openstreetmap.org/${r.osm_type}/${r.osm_id}`
-            : `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`,
-      };
-    });
+    const rows = Array.isArray(body) ? body : [];
+    const centers: RecyclingCenter[] = rows
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .map((r) => {
+        const latNum = Number(r.lat);
+        const lonNum = Number(r.lon);
+        const lat = Number.isFinite(latNum) ? latNum : 0;
+        const lon = Number.isFinite(lonNum) ? lonNum : 0;
+        const nameStr = typeof r.name === 'string' ? r.name : '';
+        const displayStr = typeof r.display_name === 'string' ? r.display_name : '';
+        const osmType = typeof r.osm_type === 'string' ? r.osm_type : '';
+        const osmId = typeof r.osm_id === 'number' || typeof r.osm_id === 'string' ? r.osm_id : undefined;
+        return {
+          name: nameStr || displayStr.split(',')[0] || 'Genbrugsplads',
+          displayName: displayStr || nameStr || 'Danmark',
+          lat,
+          lon,
+          osmUrl:
+            osmType && osmId !== undefined
+              ? `https://www.openstreetmap.org/${encodeURIComponent(osmType)}/${encodeURIComponent(String(osmId))}`
+              : `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`,
+        };
+      });
 
-    setBoundedCache(this.cache, key, { at: Date.now(), centers }, 128);
+    if (centers.length > 0) {
+      setBoundedCache(this.cache, key, { at: Date.now(), centers }, 128);
+    }
     return centers;
   }
 }

@@ -56,10 +56,15 @@ function decodeHtmlEntities(s: string): string {
 }
 
 export function parseStorebaeltHtml(html: string): BridgeStatus {
+  const sanitized = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ');
+
   const statusMatch =
-    html.match(/Broen er[^<]{0,200}/i) ??
-    html.match(/storebæltsbroen er[^<]{0,200}/i) ??
-    html.match(/--bridge-(open|closed|warning)-bg[\s\S]{0,400}<span[^>]*>([^<]{4,160})<\/span>/i);
+    sanitized.match(/Broen er[^<]{0,200}/i) ??
+    sanitized.match(/storebæltsbroen er[^<]{0,200}/i) ??
+    sanitized.match(/--bridge-(open|closed|warning)-bg[\s\S]{0,400}<span[^>]*>([^<]{4,160})<\/span>/i);
 
   let status = 'Status ikke fundet på forsiden — tjek storebaelt.dk';
   if (statusMatch) {
@@ -68,7 +73,7 @@ export function parseStorebaeltHtml(html: string): BridgeStatus {
   }
 
   // Only inspect explicit bridge status banner (avoid matching unrelated navbar visually-hidden spans or FAQ text)
-  const bannerMatch = html.match(/--bridge-(open|closed|warning)-bg[\s\S]{0,600}/i);
+  const bannerMatch = sanitized.match(/--bridge-(open|closed|warning)-bg[\s\S]{0,600}/i);
   const bannerText = bannerMatch
     ? decodeHtmlEntities(bannerMatch[0].replace(/<[^>]+>/g, ' '))
     : '';
@@ -99,8 +104,9 @@ export function parseStorebaeltHtml(html: string): BridgeStatus {
 export function parseOresundHtml(html: string): BridgeStatus {
   const clean = decodeHtmlEntities(
     html
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' '),
   );
   const statusMatch =
@@ -123,46 +129,53 @@ export function parseOresundHtml(html: string): BridgeStatus {
 }
 
 export class BroerClient {
-  private cache?: { at: number; bridges: BridgeStatus[] };
+  private storebaeltCache?: { at: number; status: BridgeStatus };
+  private oresundCache?: { at: number; status: BridgeStatus };
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
-  async getBridgeStatus(): Promise<BridgeStatus[]> {
-    if (this.cache && Date.now() - this.cache.at < CACHE_TTL_MS) return this.cache.bridges;
+  private async fetchBridge(
+    url: string,
+    name: string,
+    parse: (html: string) => BridgeStatus,
+  ): Promise<BridgeStatus> {
+    try {
+      const res = await this.fetchImpl(url, withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } }));
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return { name, status: 'Kunne ikke hente live status lige nu', url, ok: false };
+      }
+      const html = await res.text();
+      if (!html.trim()) {
+        return { name, status: 'Kunne ikke hente live status lige nu', url, ok: false };
+      }
+      return parse(html);
+    } catch {
+      return { name, status: 'Kunne ikke hente live status lige nu', url, ok: false };
+    }
+  }
 
-    const [sbRes, obRes] = await Promise.allSettled([
-      this.fetchImpl(STOREBAELT_URL, withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } })),
-      this.fetchImpl(ORESUND_URL, withTimeoutInit({ headers: { 'user-agent': UA, accept: 'text/html' } })),
+  async getBridgeStatus(): Promise<BridgeStatus[]> {
+    const now = Date.now();
+    const cachedSb = this.storebaeltCache && now - this.storebaeltCache.at < CACHE_TTL_MS ? this.storebaeltCache.status : undefined;
+    const cachedOb = this.oresundCache && now - this.oresundCache.at < CACHE_TTL_MS ? this.oresundCache.status : undefined;
+
+    const [sb, ob] = await Promise.all([
+      cachedSb
+        ? Promise.resolve(cachedSb)
+        : this.fetchBridge(STOREBAELT_URL, 'Storebæltsbroen', parseStorebaeltHtml).then((s) => {
+            if (s.ok) this.storebaeltCache = { at: Date.now(), status: s };
+            return s;
+          }),
+      cachedOb
+        ? Promise.resolve(cachedOb)
+        : this.fetchBridge(ORESUND_URL, 'Øresundsbron', parseOresundHtml).then((s) => {
+            if (s.ok) this.oresundCache = { at: Date.now(), status: s };
+            return s;
+          }),
     ]);
 
-    const bridges: BridgeStatus[] = [];
-
-    if (sbRes.status === 'fulfilled' && sbRes.value.ok) {
-      bridges.push(parseStorebaeltHtml(await sbRes.value.text()));
-    } else {
-      bridges.push({
-        name: 'Storebæltsbroen',
-        status: 'Kunne ikke hente live status lige nu',
-        url: STOREBAELT_URL,
-        ok: false,
-      });
-    }
-
-    if (obRes.status === 'fulfilled' && obRes.value.ok) {
-      bridges.push(parseOresundHtml(await obRes.value.text()));
-    } else {
-      bridges.push({
-        name: 'Øresundsbron',
-        status: 'Kunne ikke hente live status lige nu',
-        url: ORESUND_URL,
-        ok: false,
-      });
-    }
-
-    if (bridges.some((b) => b.ok)) {
-      this.cache = { at: Date.now(), bridges };
-    }
-    return bridges;
+    return [sb, ob];
   }
 
   filterFerries(query?: string): IslandFerryRoute[] {

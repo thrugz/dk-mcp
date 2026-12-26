@@ -13,7 +13,7 @@ export function registerCvrTools(server: McpServer, client: CvrClient = new CvrC
       description:
         'Look up a Danish company by its 8-digit CVR number: name, address, status, industry, employees, management, legal owners, and reklamebeskyttelse.',
       inputSchema: {
-        cvr: z.string().describe('8-digit Danish CVR number, e.g. "24256790"'),
+        cvr: z.string().trim().min(8).max(200).describe('8-digit Danish CVR number, e.g. "24256790"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -32,8 +32,8 @@ export function registerCvrTools(server: McpServer, client: CvrClient = new CvrC
       title: 'Search Danish companies in CVR',
       description: 'Search Danish companies by name (fuzzy/typo-tolerant) or by street address.',
       inputSchema: {
-        name: z.string().optional().describe('Company name to search for, e.g. "Novo Nordisk"'),
-        address: z.string().optional().describe('Street address to find companies registered there, e.g. "Novo Alle 1"'),
+        name: z.string().trim().min(2).max(200).optional().describe('Company name to search for, e.g. "Novo Nordisk"'),
+        address: z.string().trim().min(2).max(200).optional().describe('Street address to find companies registered there, e.g. "Novo Alle 1"'),
         limit: z.number().int().min(1).max(25).default(10),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },

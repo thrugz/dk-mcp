@@ -32,7 +32,13 @@ export function registerLuftTools(
       description:
         'Live Danish pollen counts (birk/birch, græs/grass, el/alder, bynke/mugwort), European Air Quality Index (PM2.5), plus today\'s exact Danish sunrise, sunset, daylight length, and max UV index.',
       inputSchema: {
-        place: z.string().trim().min(1).default('København').describe('Danish city or address, e.g. "København", "Aarhus", "Odense"'),
+        place: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .default('København')
+          .describe('Danish city or address, e.g. "København", "Aarhus", "Odense"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -56,40 +62,75 @@ export function registerLuftTools(
           fetchImpl(`${AQI_URL}?${aqiQs}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) }),
           fetchImpl(`${SUN_URL}?${sunQs}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12_000) }),
         ]);
-        if (aqiSettled.status !== 'fulfilled') throw aqiSettled.reason;
-        const aqiRes = aqiSettled.value;
-        if (!aqiRes.ok) throw new Error(`Air Quality API answered HTTP ${aqiRes.status}`);
-        const aqiData = (await aqiRes.json()) as {
-          current?: {
-            time?: string;
-            european_aqi?: number | null;
-            pm2_5?: number | null;
-            birch_pollen?: number | null;
-            grass_pollen?: number | null;
-            alder_pollen?: number | null;
-            mugwort_pollen?: number | null;
-          };
+        const cancelSun = async () => {
+          if (sunSettled.status === 'fulfilled') {
+            await sunSettled.value.body?.cancel().catch(() => undefined);
+          }
         };
-        const sunData =
-          sunSettled.status === 'fulfilled' && sunSettled.value.ok
-            ? ((await sunSettled.value.json().catch(() => undefined)) as
-                | {
-                    daily?: { time?: string[]; sunrise?: string[]; sunset?: string[]; daylight_duration?: number[]; uv_index_max?: number[] };
-                  }
-                | undefined)
+        if (aqiSettled.status !== 'fulfilled') {
+          await cancelSun();
+          throw aqiSettled.reason;
+        }
+        const aqiRes = aqiSettled.value;
+        if (!aqiRes.ok) {
+          await Promise.all([aqiRes.body?.cancel().catch(() => undefined), cancelSun()]);
+          throw new Error(`Air Quality API answered HTTP ${aqiRes.status}`);
+        }
+        let aqiRaw: unknown;
+        try {
+          aqiRaw = await aqiRes.json();
+        } catch (err) {
+          await cancelSun();
+          throw err;
+        }
+        let sunRaw: unknown;
+        if (sunSettled.status === 'fulfilled') {
+          if (sunSettled.value.ok) {
+            sunRaw = await sunSettled.value.json().catch(() => undefined);
+          } else {
+            await sunSettled.value.body?.cancel().catch(() => undefined);
+          }
+        }
+
+        const aqiData = aqiRaw && typeof aqiRaw === 'object' && !Array.isArray(aqiRaw) ? (aqiRaw as { current?: unknown }) : {};
+        const c =
+          aqiData.current && typeof aqiData.current === 'object' && !Array.isArray(aqiData.current)
+            ? (aqiData.current as {
+                time?: string;
+                european_aqi?: number | null;
+                pm2_5?: number | null;
+                birch_pollen?: number | null;
+                grass_pollen?: number | null;
+                alder_pollen?: number | null;
+                mugwort_pollen?: number | null;
+              })
+            : undefined;
+        const sunData = sunRaw && typeof sunRaw === 'object' && !Array.isArray(sunRaw) ? (sunRaw as { daily?: unknown }) : undefined;
+        const d =
+          sunData?.daily && typeof sunData.daily === 'object' && !Array.isArray(sunData.daily)
+            ? (sunData.daily as {
+                time?: unknown;
+                sunrise?: unknown;
+                sunset?: unknown;
+                daylight_duration?: unknown;
+                uv_index_max?: unknown;
+              })
             : undefined;
 
-        const c = aqiData.current;
-        const d = sunData?.daily;
-        const totalMins = d?.daylight_duration?.[0] != null ? Math.round(d.daylight_duration[0] / 60) : undefined;
+        const duration0 = Array.isArray(d?.daylight_duration) ? d.daylight_duration[0] : undefined;
+        const totalMins = typeof duration0 === 'number' && Number.isFinite(duration0) ? Math.round(duration0 / 60) : undefined;
         const hrs = totalMins !== undefined ? `${Math.floor(totalMins / 60)}t ${totalMins % 60}m` : undefined;
+        const sunrise0 = Array.isArray(d?.sunrise) && typeof d.sunrise[0] === 'string' ? d.sunrise[0] : undefined;
+        const sunset0 = Array.isArray(d?.sunset) && typeof d.sunset[0] === 'string' ? d.sunset[0] : undefined;
+        const time0 = Array.isArray(d?.time) && typeof d.time[0] === 'string' ? d.time[0] : undefined;
+        const uv0 = Array.isArray(d?.uv_index_max) && typeof d.uv_index_max[0] === 'number' && Number.isFinite(d.uv_index_max[0]) ? d.uv_index_max[0] : undefined;
         const fmtPollen = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : 'n/a');
         const lines = [
           `Pollen, air quality & daylight — ${loc.name} (${c?.time ?? 'now'}):`,
           `- Air quality (EAQI): ${aqiLabel(c?.european_aqi)}${c?.pm2_5 != null ? ` | PM2.5: ${c.pm2_5} µg/m³` : ''}`,
           `- Pollen (grains/m³): Birk ${fmtPollen(c?.birch_pollen)} | Græs ${fmtPollen(c?.grass_pollen)} | El ${fmtPollen(c?.alder_pollen)} | Bynke ${fmtPollen(c?.mugwort_pollen)}`,
-          d?.sunrise?.[0] && d?.sunset?.[0]
-            ? `- Daylight (${d.time?.[0]}): Solopgang ${d.sunrise[0].slice(11)} · Solnedgang ${d.sunset[0].slice(11)}${hrs ? ` (${hrs})` : ''}${d.uv_index_max?.[0] != null ? ` · Max UV ${d.uv_index_max[0]}` : ''}`
+          sunrise0 && sunset0
+            ? `- Daylight (${time0}): Solopgang ${sunrise0.slice(11)} · Solnedgang ${sunset0.slice(11)}${hrs ? ` (${hrs})` : ''}${uv0 != null ? ` · Max UV ${uv0}` : ''}`
             : undefined,
         ];
         return ok(lines.filter(Boolean).join('\n'));

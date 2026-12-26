@@ -4,12 +4,15 @@
  * a polite 1.5 s minimum gap and 5-minute cache. Personal, low-volume use only.
  */
 
-import { assertHttpsAllowedHost, fetchWithRedirectGuard, setBoundedCache } from '../../core/http-guard.js';
+import { assertHttpsAllowedHost, fetchWithRedirectGuard, readTextBounded, setBoundedCache } from '../../core/http-guard.js';
 
 const BASE = 'https://www.guloggratis.dk';
-const GG_HOST_RE = /(^|\.)guloggratis\.dk$/;
+const GG_HOST_RE = /^(?:www\.)?guloggratis\.dk$/;
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+export const MAX_GG_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_GG_CACHE_ENTRIES = 50;
+const MAX_GG_RATE_WAIT_MS = 10_000;
 
 export interface GgListing {
   name: string;
@@ -29,9 +32,14 @@ function extractJsonLd(html: string): unknown[] {
   const out: unknown[] = [];
   for (const m of html.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const parsed = JSON.parse(m[1]!);
-      if (Array.isArray(parsed)) out.push(...parsed);
-      else out.push(parsed);
+      const parsed = JSON.parse(m[1]!) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const el of parsed) {
+          if (el !== null && typeof el === 'object') out.push(el);
+        }
+      } else if (parsed !== null && typeof parsed === 'object') {
+        out.push(parsed);
+      }
     } catch {
       // ignore malformed ld+json block
     }
@@ -47,18 +55,48 @@ function friendlyCondition(raw: string | undefined): string | undefined {
   return raw;
 }
 
+export function assertPublicGgListingUrl(rawUrl: string): URL {
+  const u = assertHttpsAllowedHost(rawUrl, GG_HOST_RE, 'GulogGratis', BASE);
+  const rawPath = rawUrl.trim().replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0] ?? '';
+  let decodedRawPath: string;
+  let decodedPath: string;
+  try {
+    decodedRawPath = decodeURIComponent(rawPath);
+    decodedPath = decodeURIComponent(u.pathname);
+  } catch {
+    throw new Error('Invalid GulogGratis.dk listing URL path encoding.');
+  }
+  const candidates = [rawPath, decodedRawPath, u.pathname, decodedPath];
+  if (
+    candidates.some(
+      (p) =>
+        p.includes('..') ||
+        p.includes('\\') ||
+        /(?:^|\/)(?:api|admin)(?:\/|$)/i.test(p),
+    )
+  ) {
+    throw new Error('Refusing non-public GulogGratis.dk listing path.');
+  }
+  return u;
+}
+
 export function parseGgSearchHtml(html: string): GgListing[] {
   const blocks = extractJsonLd(html);
   const itemList = blocks.find(
-    (b): b is { '@type'?: string; itemListElement?: { item?: Record<string, unknown> }[] } =>
+    (b): b is { '@type'?: string; itemListElement?: unknown } =>
       Boolean(b && typeof b === 'object' && (b as Record<string, unknown>)['@type'] === 'ItemList'),
   );
-  if (!itemList?.itemListElement) return [];
+  if (!Array.isArray(itemList?.itemListElement)) return [];
   const out: GgListing[] = [];
   for (const entry of itemList.itemListElement) {
-    const item = entry.item;
-    if (!item || typeof item.name !== 'string' || typeof item.url !== 'string') continue;
-    const offers = item.offers as { price?: string | number | null; priceCurrency?: string } | undefined;
+    if (!entry || typeof entry !== 'object') continue;
+    const item = (entry as { item?: unknown }).item as Record<string, unknown> | null | undefined;
+    if (!item || typeof item !== 'object' || typeof item.name !== 'string' || typeof item.url !== 'string') continue;
+    const offersRaw = item.offers;
+    const offers =
+      offersRaw && typeof offersRaw === 'object'
+        ? (offersRaw as { price?: string | number | null; priceCurrency?: string })
+        : undefined;
     const rawPrice = offers?.price;
     const numPrice =
       rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '' ? Number(rawPrice) : undefined;
@@ -66,7 +104,7 @@ export function parseGgSearchHtml(html: string): GgListing[] {
       name: item.name.trim(),
       url: item.url,
       price: numPrice !== undefined && Number.isFinite(numPrice) ? numPrice : undefined,
-      currency: offers?.priceCurrency || 'DKK',
+      currency: typeof offers?.priceCurrency === 'string' && offers.priceCurrency ? offers.priceCurrency : 'DKK',
       condition: friendlyCondition(typeof item.itemCondition === 'string' ? item.itemCondition : undefined),
       image: typeof item.image === 'string' ? item.image : undefined,
     });
@@ -81,17 +119,28 @@ export function parseGgListingHtml(html: string, fallbackUrl: string): GgListing
       Boolean(b && typeof b === 'object' && (b as Record<string, unknown>)['@type'] === 'Product'),
   );
   if (!prod) throw new Error('Could not find listing details on that GulogGratis page.');
-  const offers = prod.offers as { price?: string | number | null; priceCurrency?: string; availableAtOrFrom?: { name?: string; address?: { addressLocality?: string; postalCode?: string } } } | undefined;
+  const offersRaw = prod.offers;
+  const offers =
+    offersRaw && typeof offersRaw === 'object'
+      ? (offersRaw as {
+          price?: string | number | null;
+          priceCurrency?: string;
+          availableAtOrFrom?: { name?: string; address?: { addressLocality?: string; postalCode?: string } };
+        })
+      : undefined;
   const rawPrice = offers?.price;
   const numPrice =
     rawPrice !== undefined && rawPrice !== null && String(rawPrice).trim() !== '' ? Number(rawPrice) : undefined;
-  const addr = offers?.availableAtOrFrom?.address;
-  const location = [addr?.postalCode, addr?.addressLocality].filter(Boolean).join(' ') || offers?.availableAtOrFrom?.name;
+  const addrRaw = offers?.availableAtOrFrom?.address;
+  const addr = addrRaw && typeof addrRaw === 'object' ? addrRaw : undefined;
+  const location =
+    [addr?.postalCode, addr?.addressLocality].filter(Boolean).join(' ') ||
+    (typeof offers?.availableAtOrFrom?.name === 'string' ? offers.availableAtOrFrom.name : undefined);
   return {
     name: String(prod.name ?? '(no title)').trim(),
     url: String(prod.url ?? fallbackUrl),
     price: numPrice !== undefined && Number.isFinite(numPrice) ? numPrice : undefined,
-    currency: offers?.priceCurrency || 'DKK',
+    currency: typeof offers?.priceCurrency === 'string' && offers.priceCurrency ? offers.priceCurrency : 'DKK',
     condition: friendlyCondition(typeof prod.itemCondition === 'string' ? prod.itemCondition : undefined),
     image: typeof prod.image === 'string' ? prod.image : Array.isArray(prod.image) ? String(prod.image[0] ?? '') : undefined,
     description: typeof prod.description === 'string' ? prod.description.trim() : undefined,
@@ -113,8 +162,11 @@ export class GulogGratisClient {
 
     const now = Date.now();
     const scheduled = Math.max(now, this.nextSlotAt);
-    this.nextSlotAt = scheduled + 1500;
     const wait = scheduled - now;
+    if (wait > MAX_GG_RATE_WAIT_MS) {
+      throw new Error('GulogGratis.dk rate limit exceeded (too many queued requests); please retry shortly.');
+    }
+    this.nextSlotAt = scheduled + 1500;
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const { res } = await fetchWithRedirectGuard(
       this.fetchImpl,
@@ -124,15 +176,23 @@ export class GulogGratisClient {
       },
       { allowedHostPattern: GG_HOST_RE, label: 'GulogGratis', base: BASE },
     );
-    if (res.status === 404) throw new Error('Listing or search not found on GulogGratis.dk.');
-    if (!res.ok) throw new Error(`GulogGratis.dk answered HTTP ${res.status}`);
-    const html = await res.text();
-    setBoundedCache(this.cache, href, { at: Date.now(), html }, 100);
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error('Listing or search not found on GulogGratis.dk.');
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`GulogGratis.dk answered HTTP ${res.status}`);
+    }
+    const html = await readTextBounded(res, MAX_GG_HTML_BYTES, 'GulogGratis.dk');
+    if (html.length > 0 && Buffer.byteLength(html, 'utf8') <= MAX_GG_HTML_BYTES) {
+      setBoundedCache(this.cache, href, { at: Date.now(), html }, MAX_GG_CACHE_ENTRIES);
+    }
     return html;
   }
 
   async search(query: string, opts: { minPrice?: number; maxPrice?: number; limit?: number } = {}): Promise<GgListing[]> {
-    const slug = encodeURIComponent(query.trim().toLowerCase().replace(/[/\\]+/g, ' ').replace(/\s+/g, '-'));
+    const slug = encodeURIComponent(query.trim().toLowerCase().replace(/[/\\]+/g, ' ').trim().replace(/\s+/g, '-'));
     if (!slug) throw new Error('Search query must not be empty.');
     const html = await this.getHtml(`${BASE}/kategori/q-${slug}`);
     let items = parseGgSearchHtml(html);
@@ -142,7 +202,8 @@ export class GulogGratisClient {
   }
 
   async getListing(url: string): Promise<GgListingDetail> {
-    const html = await this.getHtml(url);
-    return parseGgListingHtml(html, url);
+    const validated = assertPublicGgListingUrl(url);
+    const html = await this.getHtml(validated.href);
+    return parseGgListingHtml(html, validated.href);
   }
 }

@@ -40,14 +40,20 @@ export function registerHavTools(
       description:
         'Live Danish sea surface temperature (°C), wave height (m), and wave period (s) for winter swimming (vinterbadning), surfing (Cold Hawaii), or beach trips. Supports spots like Amager Strand, Bellevue, Aarhus Havnebad, Skagen, Hornbæk, Tisvilde, Klitmøller, Blåvand, or any Danish coastal city.',
       inputSchema: {
-        spot: z.string().default('Amager Strand').describe('Danish beach, harbour bath, or coastal town'),
+        spot: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .default('Amager Strand')
+          .describe('Danish beach, harbour bath, or coastal town'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ spot }) => {
       try {
         const key = spot.trim().toLowerCase();
-        const loc = DK_BATHING_SPOTS[key] ?? (await vejr.resolvePlace(spot));
+        const loc = Object.hasOwn(DK_BATHING_SPOTS, key) ? DK_BATHING_SPOTS[key]! : await vejr.resolvePlace(spot);
         const qs = new URLSearchParams({
           latitude: String(loc.lat),
           longitude: String(loc.lon),
@@ -58,11 +64,21 @@ export function registerHavTools(
           headers: { accept: 'application/json' },
           signal: AbortSignal.timeout(12_000),
         });
-        if (!res.ok) throw new Error(`Marine API answered HTTP ${res.status}`);
-        const data = (await res.json()) as {
-          current?: { time?: string; sea_surface_temperature?: number | null; wave_height?: number | null; wave_period?: number | null };
-        };
-        const c = data.current;
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(`Marine API answered HTTP ${res.status}`);
+        }
+        const raw: unknown = await res.json();
+        const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { current?: unknown }) : {};
+        const c =
+          data.current && typeof data.current === 'object' && !Array.isArray(data.current)
+            ? (data.current as {
+                time?: string;
+                sea_surface_temperature?: number | null;
+                wave_height?: number | null;
+                wave_period?: number | null;
+              })
+            : undefined;
         if (!c || (c.sea_surface_temperature == null && c.wave_height == null)) {
           return ok(`No marine data right at ${loc.name} (may be too far inland). Try a coastal spot like Amager Strand, Bellevue, Aarhus Havnebad, Skagen, or Klitmøller.`);
         }

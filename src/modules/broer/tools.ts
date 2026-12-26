@@ -15,6 +15,8 @@ export function registerBroerTools(server: McpServer, client: BroerClient = new 
       inputSchema: {
         ferryQuery: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe('Optional island or ferry filter, e.g. "Bornholm", "Samsø", "Ærø", "Molslinjen", "Fanø"'),
       },

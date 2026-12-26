@@ -3,7 +3,11 @@
  * Free, open, zero API key.
  */
 
+import { setBoundedCache } from '../../core/http-guard.js';
+
 const BASE = 'https://api.statbank.dk/v1';
+const MAX_CSV_BYTES = 5 * 1024 * 1024;
+const MAX_ERROR_BYTES = 8 * 1024;
 
 export interface DstTable {
   id: string;
@@ -87,7 +91,7 @@ export function expandDstQueryGroups(query: string): { raw: string; groups: stri
   const groups: string[][] = [];
   for (const tok of tokens) {
     const terms = new Set<string>([tok]);
-    const direct = DST_SYNONYMS[tok];
+    const direct = Object.hasOwn(DST_SYNONYMS, tok) ? DST_SYNONYMS[tok] : undefined;
     if (direct) {
       for (const s of direct) terms.add(s);
     }
@@ -96,7 +100,7 @@ export function expandDstQueryGroups(query: string): { raw: string; groups: stri
       const stem = tok.replace(/(erne|ene|er|et|en|s)$/, '');
       if (stem.length >= 4 && stem !== tok) {
         terms.add(stem);
-        const stemSyns = DST_SYNONYMS[stem];
+        const stemSyns = Object.hasOwn(DST_SYNONYMS, stem) ? DST_SYNONYMS[stem] : undefined;
         if (stemSyns) {
           for (const s of stemSyns) terms.add(s);
         }
@@ -155,22 +159,170 @@ export function scoreDstTable(table: DstTable, query: string): number {
 
 const RELATIVE_LAST_N_RE = /^\(?-(\d+)\)?\*?$/;
 
+async function readSmallErrorText(res: Response, maxBytes = MAX_ERROR_BYTES): Promise<string> {
+  if (!res.body) {
+    return (await res.text()).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const take = Math.min(value.byteLength, maxBytes - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+export async function readCsvLinesBounded(
+  res: Response,
+  maxLines: number,
+  maxBytes = MAX_CSV_BYTES,
+): Promise<{ lines: string[]; truncated: boolean }> {
+  if (!res.body) {
+    const raw = await res.text();
+    const rawBuf = Buffer.from(raw, 'utf8');
+    let text = raw;
+    let truncatedByBytes = false;
+    if (rawBuf.byteLength > maxBytes) {
+      text = rawBuf.subarray(0, maxBytes).toString('utf8');
+      const lastNl = text.lastIndexOf('\n');
+      text = lastNl >= 0 ? text.slice(0, lastNl) : '';
+      truncatedByBytes = true;
+    }
+    const allLines = text
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const truncated = truncatedByBytes || allLines.length > maxLines;
+    return { lines: allLines.slice(0, maxLines), truncated };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const lines: string[] = [];
+  let buf = '';
+  let totalBytes = 0;
+  let isFirstLine = true;
+  let truncated = false;
+
+  const pushLine = (rawLine: string): void => {
+    const cleaned = (isFirstLine ? rawLine.replace(/^\uFEFF/, '') : rawLine).trim();
+    if (cleaned) {
+      isFirstLine = false;
+      lines.push(cleaned);
+    }
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      let hitByteCap = false;
+      if (value && value.byteLength > 0) {
+        const remaining = maxBytes - totalBytes;
+        if (value.byteLength > remaining) {
+          if (remaining > 0) {
+            buf += decoder.decode(value.subarray(0, remaining), { stream: false });
+          }
+          totalBytes = maxBytes + 1;
+          hitByteCap = true;
+        } else {
+          totalBytes += value.byteLength;
+          buf += decoder.decode(value, { stream: !done });
+        }
+      } else if (done) {
+        buf += decoder.decode();
+      }
+
+      let nlIdx: number;
+      while ((nlIdx = buf.indexOf('\n')) >= 0) {
+        const rawLine = buf.slice(0, nlIdx);
+        buf = buf.slice(nlIdx + 1);
+        pushLine(rawLine);
+        if (lines.length >= maxLines) {
+          if (!done || buf.trim().length > 0) truncated = true;
+          await reader.cancel().catch(() => undefined);
+          return { lines, truncated };
+        }
+      }
+
+      if (hitByteCap) {
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        return { lines, truncated };
+      }
+
+      if (done) {
+        if (buf.length > 0 && lines.length < maxLines) {
+          pushLine(buf);
+        }
+        break;
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+
+  return { lines, truncated };
+}
+
 export class DstClient {
   private tablesCache?: { at: number; tables: DstTable[] };
+  private tablesInflight?: Promise<DstTable[]>;
   private tableInfoCache = new Map<string, { at: number; info: DstTableInfo }>();
+  private tableInfoInflight = new Map<string, Promise<DstTableInfo>>();
 
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async listTables(): Promise<DstTable[]> {
     if (this.tablesCache && Date.now() - this.tablesCache.at < 30 * 60_000) return this.tablesCache.tables;
-    const res = await this.fetchImpl(`${BASE}/tables?lang=da&format=JSON`, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(12_000),
+    if (this.tablesInflight) return this.tablesInflight;
+
+    this.tablesInflight = (async () => {
+      const res = await this.fetchImpl(`${BASE}/tables?lang=da&format=JSON`, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`StatBank answered HTTP ${res.status}`);
+      }
+      const parsed = (await res.json()) as unknown;
+      if (!Array.isArray(parsed)) {
+        throw new Error('StatBank tables returned an invalid payload.');
+      }
+      const tables = parsed.filter(
+        (t): t is DstTable => Boolean(t && typeof t === 'object' && typeof (t as DstTable).id === 'string'),
+      );
+      if (tables.length > 0) {
+        this.tablesCache = { at: Date.now(), tables };
+      }
+      return tables;
+    })().finally(() => {
+      this.tablesInflight = undefined;
     });
-    if (!res.ok) throw new Error(`StatBank answered HTTP ${res.status}`);
-    const tables = (await res.json()) as DstTable[];
-    this.tablesCache = { at: Date.now(), tables };
-    return tables;
+
+    return this.tablesInflight;
   }
 
   async searchTables(query: string, limit = 12): Promise<DstTable[]> {
@@ -189,18 +341,33 @@ export class DstClient {
     if (!/^[A-Z0-9_]+$/.test(id)) throw new Error(`Invalid StatBank table id "${tableId}".`);
     const cached = this.tableInfoCache.get(id);
     if (cached && Date.now() - cached.at < 30 * 60_000) return cached.info;
-    const res = await this.fetchImpl(`${BASE}/tableinfo/${encodeURIComponent(id)}?lang=da&format=JSON`, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(12_000),
+    const inflight = this.tableInfoInflight.get(id);
+    if (inflight) return inflight;
+
+    const req = (async () => {
+      const res = await this.fetchImpl(`${BASE}/tableinfo/${encodeURIComponent(id)}?lang=da&format=JSON`, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`StatBank tableinfo(${id}) answered HTTP ${res.status}`);
+      }
+      const parsed = (await res.json()) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`StatBank tableinfo(${id}) returned an invalid payload.`);
+      }
+      const info = parsed as DstTableInfo;
+      if (typeof info.id === 'string' && info.id.length > 0 && Array.isArray(info.variables) && info.variables.length > 0) {
+        setBoundedCache(this.tableInfoCache, id, { at: Date.now(), info }, 100);
+      }
+      return info;
+    })().finally(() => {
+      this.tableInfoInflight.delete(id);
     });
-    if (!res.ok) throw new Error(`StatBank tableinfo(${id}) answered HTTP ${res.status}`);
-    const info = (await res.json()) as DstTableInfo;
-    this.tableInfoCache.set(id, { at: Date.now(), info });
-    if (this.tableInfoCache.size > 100) {
-      const firstKey = this.tableInfoCache.keys().next().value;
-      if (firstKey) this.tableInfoCache.delete(firstKey);
-    }
-    return info;
+
+    this.tableInfoInflight.set(id, req);
+    return req;
   }
 
   /**
@@ -244,9 +411,10 @@ export class DstClient {
     tableId: string,
     variables: { code: string; values: string[] }[],
     maxRows = 40,
-  ): Promise<{ header: string[]; rows: string[][]; totalRows: number }> {
+  ): Promise<{ header: string[]; rows: string[][]; totalRows: number; truncated?: boolean }> {
     const id = tableId.trim().toUpperCase();
     if (!/^[A-Z0-9_]+$/.test(id)) throw new Error(`Invalid StatBank table id "${tableId}".`);
+    const rowCap = Math.min(Math.max(Math.trunc(maxRows), 1), 150);
     const resolvedVariables = await this.resolveVariables(id, variables);
     const res = await this.fetchImpl(`${BASE}/data`, {
       method: 'POST',
@@ -259,29 +427,28 @@ export class DstClient {
         variables: resolvedVariables,
       }),
     });
-    const text = await res.text();
     if (!res.ok) {
+      const text = await readSmallErrorText(res);
       let detail = text.trim().slice(0, 300);
       try {
-        const parsed = JSON.parse(text) as { message?: string; errorTypeCode?: string };
-        if (parsed.message) detail = parsed.message;
+        const parsed = JSON.parse(text) as { message?: string; errorTypeCode?: string } | null;
+        if (parsed && typeof parsed === 'object' && typeof parsed.message === 'string') {
+          detail = parsed.message;
+        }
       } catch {
         // plain text error
       }
       throw new Error(`StatBank data(${id}) HTTP ${res.status}: ${detail}`);
     }
-    const lines = text
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (!lines.length) return { header: [], rows: [], totalRows: 0 };
+    const { lines, truncated } = await readCsvLinesBounded(res, rowCap + 1, MAX_CSV_BYTES);
+    if (!lines.length) return { header: [], rows: [], totalRows: 0, truncated };
     const header = lines[0]!.split(';');
-    const allRows = lines.slice(1).map((l) => l.split(';'));
+    const rows = lines.slice(1, rowCap + 1).map((l) => l.split(';'));
     return {
       header,
-      rows: allRows.slice(0, Math.min(Math.max(maxRows, 1), 150)),
-      totalRows: allRows.length,
+      rows,
+      totalRows: rows.length,
+      ...(truncated ? { truncated: true } : {}),
     };
   }
 }

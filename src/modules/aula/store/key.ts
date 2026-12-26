@@ -60,11 +60,14 @@ function useKeychain(): boolean {
   return process.platform === 'darwin' && process.env.AULA_MCP_NO_KEYCHAIN !== '1';
 }
 
-function keychainArgs(): string[] {
+export function keychainArgs(): string[] {
   const k = process.env.AULA_MCP_KEYCHAIN;
   if (!k) return [];
   if (/[\x00-\x1f\x7f]/.test(k)) {
     throw new AulaError('AULA_MCP_KEYCHAIN must not contain control characters or newlines.');
+  }
+  if (k.startsWith('-')) {
+    throw new AulaError('AULA_MCP_KEYCHAIN must not start with "-".');
   }
   return [k];
 }

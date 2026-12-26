@@ -104,21 +104,22 @@ export class Http {
     init: { body?: string | FormData; headers?: Record<string, string>; accept?: string } = {},
   ): Promise<AuthResponse> {
     const session = this.opts.session;
-    if (!session) throw new DbaError('Not logged in to DBA. Run `dba-mcp login` in a terminal first.');
+    if (!session) throw new DbaError('Not logged in to DBA. Run `dk-mcp login dba` in a terminal first.');
     return this.serial(async () => {
       let url = toDbaUrl(pathOrUrl);
       let m = method.toUpperCase();
       let body = init.body;
+      let extraHeaders: Record<string, string> = { ...(init.headers ?? {}) };
       for (let hop = 0; hop < 6; hop++) {
         const cookie = await session.cookieHeader(url);
-        if (!cookie) throw new DbaError('Not logged in to DBA. Run `dba-mcp login` in a terminal first.');
+        if (!cookie) throw new DbaError('Not logged in to DBA. Run `dk-mcp login dba` in a terminal first.');
         const headers: Record<string, string> = {
           'user-agent': UA,
           accept: init.accept ?? 'application/json',
           'accept-language': 'da-DK,da;q=0.9,en;q=0.6',
           origin: BASE,
           referer: `${BASE}/my-items`,
-          ...init.headers,
+          ...extraHeaders,
           cookie,
         };
         if (typeof body === 'string' && !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) {
@@ -137,19 +138,30 @@ export class Http {
           if (sc.length) await session.onSetCookie(url, sc);
           if (res.status >= 300 && res.status < 400) {
             const loc = res.headers.get('location');
+            await res.body?.cancel().catch(() => undefined);
             if (!loc) break;
+            const prevOrigin = new URL(url).origin;
             const next = new URL(loc, url);
             if (/\/auth\/login|login\.vend\.dk|login\.schibsted/.test(next.href)) {
-              throw new DbaError('Your DBA login has expired. Run `dba-mcp login` in a terminal.', 401);
+              throw new DbaError('Your DBA login has expired. Run `dk-mcp login dba` in a terminal.', 401);
             }
-            url = toDbaUrl(next.href);
-            if (res.status !== 307 && res.status !== 308) {
+            const nextUrl = toDbaUrl(next.href);
+            const downgradingToGet = res.status !== 307 && res.status !== 308;
+            const originChanged = new URL(nextUrl).origin !== prevOrigin;
+            if (downgradingToGet || originChanged) {
+              extraHeaders = stripRedirectHeaders(extraHeaders, originChanged);
+            }
+            url = nextUrl;
+            if (downgradingToGet) {
               m = 'GET';
               body = undefined;
             }
             continue;
           }
-          if (res.status === 401) throw new DbaError('DBA says you are not logged in. Run `dba-mcp login` in a terminal.', 401);
+          if (res.status === 401) {
+            await res.body?.cancel().catch(() => undefined);
+            throw new DbaError('DBA says you are not logged in. Run `dk-mcp login dba` in a terminal.', 401);
+          }
           let text: string;
           try {
             text = await res.text();
@@ -184,6 +196,7 @@ export class Http {
           hopRes = await this.fetchImpl(currentUrl, { headers, signal: ctrl.signal, redirect: 'manual' });
           if (hopRes.status >= 300 && hopRes.status < 400) {
             const loc = hopRes.headers.get('location');
+            await hopRes.body?.cancel().catch(() => undefined);
             if (!loc) break;
             if (hop === 5) throw new DbaError('Too many redirects from DBA.');
             currentUrl = toDbaUrl(new URL(loc, currentUrl).href);
@@ -209,17 +222,32 @@ export class Http {
         continue;
       }
       if ((res!.status === 429 || res!.status >= 500) && attempt < 2) {
+        await res!.body?.cancel().catch(() => undefined);
         const ra = Number(res!.headers.get('retry-after'));
         await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : delay);
         delay *= 2;
         continue;
       }
+      await res!.body?.cancel().catch(() => undefined);
       if (res!.status === 404) throw new DbaError('Not found on DBA (the listing may be sold or removed).', 404);
       if (res!.status === 401 || res!.status === 403)
-        throw new DbaError(`DBA refused the request (${res!.status}). If this needs your account, run \`dba-mcp login\` again.`, res!.status);
+        throw new DbaError(`DBA refused the request (${res!.status}). If this needs your account, run \`dk-mcp login dba\` again.`, res!.status);
       throw new DbaError(`DBA answered ${res!.status} ${res!.statusText}`, res!.status);
     }
   }
+}
+
+const STRIP_ON_REDIRECT = new Set(['csrf-token', 'x-csrf-token', 'e-tag', 'content-type']);
+
+function stripRedirectHeaders(headers: Record<string, string>, originChanged: boolean): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lower = k.toLowerCase();
+    if (STRIP_ON_REDIRECT.has(lower)) continue;
+    if (originChanged && lower === 'authorization') continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 export function toDbaUrl(pathOrUrl: string): string {

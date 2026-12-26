@@ -97,7 +97,7 @@ interface GbifOccRaw {
 export function resolveDanishSpeciesName(raw?: string): string | undefined {
   if (!raw?.trim()) return undefined;
   const k = raw.trim().toLowerCase();
-  return DANISH_SPECIES_MAP[k] ?? raw.trim();
+  return Object.hasOwn(DANISH_SPECIES_MAP, k) ? DANISH_SPECIES_MAP[k] : raw.trim();
 }
 
 export class ArterClient {
@@ -116,10 +116,16 @@ export class ArterClient {
       url,
       withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }),
     );
-    if (!res.ok) throw new Error(`GBIF / Arter API answered HTTP ${res.status}`);
-    const data = (await res.json()) as T;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`GBIF / Arter API answered HTTP ${res.status}`);
+    }
+    const data: unknown = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('GBIF / Arter API returned an unexpected JSON payload.');
+    }
     setBoundedCache(this.cache, url, { at: Date.now(), value: data }, 128);
-    return data;
+    return data as T;
   }
 
   async resolveTaxonKey(query: string): Promise<{ usageKey?: number; scientificName?: string }> {
@@ -130,10 +136,14 @@ export class ArterClient {
       return { usageKey: matched.usageKey, scientificName: matched.scientificName };
     }
     const searchUrl = `${GBIF_API}/species/search?q=${encodeURIComponent(mapped)}&limit=3`;
-    const searched = await this.fetchJson<{ results?: { key?: number; nubKey?: number; scientificName?: string }[] }>(
-      searchUrl,
-    );
-    const first = searched.results?.[0];
+    const searched = await this.fetchJson<{ results?: unknown }>(searchUrl);
+    const results = Array.isArray(searched.results)
+      ? searched.results.filter(
+          (r): r is { key?: number; nubKey?: number; scientificName?: string } =>
+            Boolean(r) && typeof r === 'object' && !Array.isArray(r),
+        )
+      : [];
+    const first = results[0];
     return first ? { usageKey: first.nubKey ?? first.key, scientificName: first.scientificName } : {};
   }
 
@@ -163,8 +173,10 @@ export class ArterClient {
     }
 
     if (opts.kingdom) {
-      const kMap = { Fungi: '5', Animalia: '1', Plantae: '6' };
-      params.set('kingdomKey', kMap[opts.kingdom]);
+      const kMap: Record<'Fungi' | 'Animalia' | 'Plantae', string> = { Fungi: '5', Animalia: '1', Plantae: '6' };
+      if (Object.hasOwn(kMap, opts.kingdom)) {
+        params.set('kingdomKey', kMap[opts.kingdom]);
+      }
     }
 
     let resolvedSpecies: string | undefined;
@@ -182,6 +194,9 @@ export class ArterClient {
     if (opts.place?.trim()) {
       try {
         const resolved = await this.vejr.resolvePlace(opts.place.trim());
+        if (!Number.isFinite(resolved.lat) || !Number.isFinite(resolved.lon)) {
+          throw new Error('Invalid coordinates');
+        }
         const km = Math.min(Math.max(opts.radiusKm ?? 25, 2), 100);
         const dLat = km / 111;
         const dLon = km / (111 * Math.cos((resolved.lat * Math.PI) / 180));
@@ -199,17 +214,20 @@ export class ArterClient {
     }
 
     const url = `${GBIF_API}/occurrence/search?${params.toString()}`;
-    const body = await this.fetchJson<{ count?: number; results?: GbifOccRaw[] }>(url);
-    const items: SpeciesObservation[] = (body.results ?? []).map((r) => ({
+    const body = await this.fetchJson<{ count?: unknown; results?: unknown }>(url);
+    const rawResults = Array.isArray(body.results)
+      ? body.results.filter((r): r is GbifOccRaw => Boolean(r) && typeof r === 'object' && !Array.isArray(r))
+      : [];
+    const items: SpeciesObservation[] = rawResults.map((r) => ({
       key: r.key ?? 0,
       species: r.species ?? r.scientificName ?? 'Ukendt art',
       vernacularName: r.vernacularName,
       kingdom: r.kingdom,
-      eventDate: r.eventDate ? r.eventDate.slice(0, 10) : undefined,
+      eventDate: typeof r.eventDate === 'string' ? r.eventDate.slice(0, 10) : undefined,
       locality: r.locality || r.municipality || r.stateProvince,
       municipality: r.municipality,
-      lat: r.decimalLatitude,
-      lon: r.decimalLongitude,
+      lat: typeof r.decimalLatitude === 'number' && Number.isFinite(r.decimalLatitude) ? r.decimalLatitude : undefined,
+      lon: typeof r.decimalLongitude === 'number' && Number.isFinite(r.decimalLongitude) ? r.decimalLongitude : undefined,
       dataset:
         r.datasetKey === SVAMPEATLAS_DATASET_KEY
           ? 'Danmarks Svampeatlas'
@@ -220,32 +238,44 @@ export class ArterClient {
       url: `https://www.gbif.org/occurrence/${r.key ?? ''}`,
     }));
 
-    return { total: body.count ?? items.length, resolvedSpecies, placeLabel, items };
+    const total = typeof body.count === 'number' && Number.isFinite(body.count) ? body.count : items.length;
+    return { total, resolvedSpecies, placeLabel, items };
   }
 
   async lookupSpecies(query: string): Promise<SpeciesSummary[]> {
     const mapped = resolveDanishSpeciesName(query) ?? query;
     const url = `${GBIF_API}/species/search?q=${encodeURIComponent(mapped)}&limit=6`;
-    const body = await this.fetchJson<{
-      results?: {
-        key?: number;
-        nubKey?: number;
-        scientificName?: string;
-        canonicalName?: string;
-        vernacularNames?: { vernacularName?: string; language?: string }[];
-        kingdom?: string;
-        family?: string;
-        rank?: string;
-      }[];
-    }>(url);
+    const body = await this.fetchJson<{ results?: unknown }>(url);
+    const rawResults = Array.isArray(body.results)
+      ? body.results.filter(
+          (
+            r,
+          ): r is {
+            key?: number;
+            nubKey?: number;
+            scientificName?: string;
+            canonicalName?: string;
+            vernacularNames?: unknown;
+            kingdom?: string;
+            family?: string;
+            rank?: string;
+          } => Boolean(r) && typeof r === 'object' && !Array.isArray(r),
+        )
+      : [];
 
     const unique = new Map<number, SpeciesSummary>();
-    for (const r of body.results ?? []) {
+    for (const r of rawResults) {
       const usageKey = r.nubKey ?? r.key;
       if (!usageKey || unique.has(usageKey)) continue;
+      const vernaculars = Array.isArray(r.vernacularNames)
+        ? r.vernacularNames.filter(
+            (v): v is { vernacularName?: string; language?: string } =>
+              Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+          )
+        : [];
       const daName =
-        r.vernacularNames?.find((v) => v.language === 'dan')?.vernacularName ??
-        r.vernacularNames?.find((v) => v.language === 'eng')?.vernacularName;
+        vernaculars.find((v) => v.language === 'dan')?.vernacularName ??
+        vernaculars.find((v) => v.language === 'eng')?.vernacularName;
       unique.set(usageKey, {
         usageKey,
         scientificName: r.scientificName ?? mapped,
@@ -261,8 +291,9 @@ export class ArterClient {
     const list = Array.from(unique.values()).slice(0, 5);
     if (list[0]) {
       const countUrl = `${GBIF_API}/occurrence/search?country=DK&taxonKey=${list[0].usageKey}&limit=0`;
-      const countBody = await this.fetchJson<{ count?: number }>(countUrl).catch(() => ({ count: undefined }));
-      list[0].dkObservations = countBody.count;
+      const countBody = await this.fetchJson<{ count?: unknown }>(countUrl).catch(() => ({ count: undefined }));
+      list[0].dkObservations =
+        typeof countBody.count === 'number' && Number.isFinite(countBody.count) ? countBody.count : undefined;
     }
     return list;
   }

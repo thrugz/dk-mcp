@@ -30,6 +30,9 @@ export class DrNewsClient {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   async headlines(section: DrSection = 'allenyheder', limit = 10): Promise<NewsItem[]> {
+    if (!Object.hasOwn(DR_SECTIONS, section)) {
+      throw new Error(`Unknown DR Nyheder section: "${String(section)}".`);
+    }
     const url = DR_SECTIONS[section];
     const hit = this.cache.get(section);
     if (hit && Date.now() - hit.at < 5 * 60_000) return hit.items.slice(0, limit);
@@ -38,7 +41,10 @@ export class DrNewsClient {
       headers: { accept: 'application/rss+xml, application/xml, text/xml' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`DR RSS answered HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`DR RSS answered HTTP ${res.status}`);
+    }
     const xml = await res.text();
     const $ = cheerio.load(xml, { xmlMode: true });
     const items: NewsItem[] = [];

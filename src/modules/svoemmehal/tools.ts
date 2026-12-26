@@ -16,7 +16,7 @@ const FEATURE_LABELS: Record<string, string> = {
 };
 
 function formatFeatures(features: string[]): string {
-  return features.map((f) => FEATURE_LABELS[f] ?? f).join(', ');
+  return features.map((f) => (Object.hasOwn(FEATURE_LABELS, f) ? FEATURE_LABELS[f] : f)).join(', ');
 }
 
 function formatAddress(h: Svoemmehal): string {
@@ -34,6 +34,8 @@ export function registerSvoemmehalTools(server: McpServer, client: SvoemmehalCli
       inputSchema: {
         query: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe('City, postcode, neighborhood, or pool name — e.g. "København", "Aarhus", "2000", "Valby", "Odense"'),
         region: z
@@ -42,6 +44,8 @@ export function registerSvoemmehalTools(server: McpServer, client: SvoemmehalCli
           .describe('Optional Danish region filter'),
         feature: z
           .string()
+          .trim()
+          .max(200)
           .optional()
           .describe('Optional facility: baner, 50-meter, varmtvand, familie, sauna, udspring, rutsjebane'),
         limit: z.number().int().min(1).max(25).default(10),
@@ -84,7 +88,12 @@ export function registerSvoemmehalTools(server: McpServer, client: SvoemmehalCli
       description:
         'Get detailed info for a specific Danish svømmehal by name or ID (e.g. "Valby Vandkulturhus", "Bellahøj", "Flintholm", "Aarhus Svømmestadion"): address, facilities, live municipal opening hours (Copenhagen SvømKBH & catalog), prices, tips, and official ticket/schedule links.',
       inputSchema: {
-        pool: z.string().min(2).describe('Pool name, alias, or ID from svoemmehal_search, e.g. "Valby Vandkulturhus" or "bellahoej-svoemmestadion"'),
+        pool: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Pool name, alias, or ID from svoemmehal_search, e.g. "Valby Vandkulturhus" or "bellahoej-svoemmestadion"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

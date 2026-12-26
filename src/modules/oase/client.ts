@@ -8,12 +8,13 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { DEFAULT_UPSTREAM_TIMEOUT_MS, setBoundedCache } from '../../core/http-guard.js';
+import { DEFAULT_UPSTREAM_TIMEOUT_MS, readBufferBounded, setBoundedCache } from '../../core/http-guard.js';
 import {
   AttachmentError,
   AttachmentInput,
   LoadedAttachment,
   MAX_ATTACHMENTS,
+  MAX_UPLOAD_BYTES,
   OASE_ENCRYPTED_MIME,
   encryptContainer,
   loadAttachment,
@@ -40,7 +41,12 @@ const TRANSLOADIT_SERVICE = 'https://api2-eu-west-1.transloadit.com';
 const TUS_CHUNK_BYTES = 5 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 30_000;
+const MAX_MEDIA_REDIRECTS = 5;
 const MAX_CACHE_ENTRIES = 200;
+
+const OASE_MEDIA_HOST_RE =
+  /^(?:(?:[a-z0-9-]+\.)*oase\.app|(?:[a-z0-9-]+\.)*transloadit\.com|(?:[a-z0-9-]+\.)*giphy\.com|(?:[a-z0-9-]+\.)*s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com)$/i;
+const TRANSLOADIT_HOST_RE = /^(?:[a-z0-9-]+\.)*transloadit\.com$/i;
 
 interface EncryptedBlobMetadata {
   version?: number;
@@ -85,6 +91,9 @@ function assertHttpsUrl(rawUrl: string, label: string, allowHttpForMock = false)
   }
   if (u.username || u.password) {
     throw new OaseError(`Refusing ${label} URL with embedded credentials.`);
+  }
+  if (!allowHttpForMock && u.port && u.port !== '443') {
+    throw new OaseError(`Refusing ${label} URL on non-standard port.`);
   }
   return u.href;
 }
@@ -247,6 +256,7 @@ export class OaseClient {
     this.saveVaultFn = deps.saveVault ?? ((c) => saveOaseVault(c, this.env));
     this.withLockFn = deps.withLock ?? ((fn) => withOaseAuthLock(fn, this.env));
     assertHttpsUrl(this.config.apiRoot, 'Oase API', this.allowHttpForMock);
+    assertHttpsUrl(this.config.kmsRoot, 'Oase KMS', this.allowHttpForMock);
     if (this.config.accessToken) {
       const exp = jwtExpMs(this.config.accessToken);
       if (exp && Date.now() < exp - 60_000) {
@@ -331,7 +341,10 @@ export class OaseClient {
     return Boolean(this.config.refreshToken);
   }
 
-  private ensureLoggedIn(): void {
+  private async ensureLoggedIn(): Promise<void> {
+    if (!this.config.refreshToken) {
+      await this.adoptPersistedTokens();
+    }
     if (!this.config.refreshToken) {
       throw new OaseError('Not logged in to Oase. Run `dk-mcp login oase` in your terminal to sign in with Promise.');
     }
@@ -373,7 +386,7 @@ export class OaseClient {
   }
 
   async getAccessToken(): Promise<string> {
-    this.ensureLoggedIn();
+    await this.ensureLoggedIn();
     if (this.hasFreshAccessToken()) return this.accessToken!;
 
     await this.adoptPersistedTokens();
@@ -443,7 +456,7 @@ export class OaseClient {
 
   async join(inviteLink: string, displayName?: string): Promise<JoinedOase> {
     const { oaseId, phrase } = OaseClient.parseInvite(inviteLink);
-    this.ensureLoggedIn();
+    await this.ensureLoggedIn();
     const safeOaseId = validatePathSeg(oaseId, 'oaseId');
     const safePhrase = validatePathSeg(phrase, 'phrase');
 
@@ -503,12 +516,32 @@ export class OaseClient {
     }
   }
 
+  private assertTransloaditUrl(rawUrl: string, serviceOrigin: string, label: string): URL {
+    const checked = assertHttpsUrl(rawUrl, label, this.allowHttpForMock);
+    const u = new URL(checked);
+    const allowedByHost = TRANSLOADIT_HOST_RE.test(u.hostname);
+    const allowedByMockService = this.allowHttpForMock && u.origin === serviceOrigin;
+    if (!allowedByHost && !allowedByMockService) {
+      throw new OaseError(`Refusing ${label} on unexpected host: ${u.hostname}`);
+    }
+    return u;
+  }
+
   private async fetchRawKey(oaseId: string, kid = 'current'): Promise<RawKey> {
     const cacheKey = `${oaseId}:${kid}`;
     const cached = this.keyCache.get(cacheKey);
     if (cached) return cached;
     const proof = await this.keyProof(oaseId, kid);
-    const res = await this.raw(proof.key_url, { bearer: proof.jwt });
+    const expectedOrigin = new URL(assertHttpsUrl(this.config.kmsRoot, 'Oase KMS', this.allowHttpForMock)).origin;
+    const keyUrl = new URL(assertHttpsUrl(proof.key_url, 'Oase KMS key', this.allowHttpForMock));
+    if (keyUrl.origin !== expectedOrigin) {
+      throw new OaseError(`Refusing KMS key_url on unexpected origin: ${keyUrl.origin}`);
+    }
+    const res = await this.raw(keyUrl.href, { bearer: proof.jwt, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new OaseError(`Refusing redirect from KMS key endpoint (${res.status}).`, res.status);
+    }
     const key = await this.json<RawKey>(res, 'KMS get key');
     setBoundedCache(this.keyCache, cacheKey, key, MAX_CACHE_ENTRIES);
     setBoundedCache(this.keyCache, `${oaseId}:${key.kid}`, key, MAX_CACHE_ENTRIES);
@@ -552,7 +585,7 @@ export class OaseClient {
       throw new AttachmentError(`Too many attachments (${inputs.length}; limit ${MAX_ATTACHMENTS}).`);
     }
     const loaded: LoadedAttachment[] = [];
-    for (const input of inputs) loaded.push(await loadAttachment(input));
+    for (const input of inputs) loaded.push(await loadAttachment(input, MAX_UPLOAD_BYTES, this.env));
     const items: Array<Record<string, unknown>> = [];
     for (const file of loaded) items.push(await this.uploadOne(oaseId, file));
     return items;
@@ -581,7 +614,11 @@ export class OaseClient {
   }
 
   private async tusUpload(body: Buffer, filename: string): Promise<{ assemblyId: string; uploadURL: string }> {
-    const service = (this.env.OASE_TRANSLOADIT_SERVICE || TRANSLOADIT_SERVICE).replace(/\/$/, '');
+    const rawService = (this.env.OASE_TRANSLOADIT_SERVICE || TRANSLOADIT_SERVICE).replace(/\/$/, '');
+    const serviceUrl = new URL(assertHttpsUrl(rawService, 'Transloadit service', this.allowHttpForMock));
+    if (!TRANSLOADIT_HOST_RE.test(serviceUrl.hostname) && !this.allowHttpForMock) {
+      throw new OaseError(`Refusing Transloadit service on unexpected host: ${serviceUrl.hostname}`);
+    }
     const local = await loadOaseLocalEnv(this.env);
     const key = this.env.OASE_TRANSLOADIT_KEY || local.OASE_TRANSLOADIT_KEY;
     const template = this.env.OASE_TRANSLOADIT_TEMPLATE || local.OASE_TRANSLOADIT_TEMPLATE;
@@ -593,17 +630,29 @@ export class OaseClient {
     const form = new FormData();
     form.set('params', JSON.stringify({ auth: { key }, template_id: template }));
     form.set('tus_num_expected_upload_files', '1');
+    const asmRes = await this.raw(`${rawService}/assemblies`, {
+      method: 'POST',
+      body: form,
+      timeoutMs: MEDIA_TIMEOUT_MS,
+      redirect: 'manual',
+    });
+    if (asmRes.status >= 300 && asmRes.status < 400) {
+      await asmRes.body?.cancel().catch(() => undefined);
+      throw new OaseError(`Refusing redirect from Transloadit assembly endpoint (${asmRes.status}).`, asmRes.status);
+    }
     const asm = await this.json<{ assembly_id: string; assembly_ssl_url: string; tus_url: string }>(
-      await this.raw(`${service}/assemblies`, { method: 'POST', body: form, timeoutMs: MEDIA_TIMEOUT_MS }),
+      asmRes,
       'Transloadit create assembly',
     );
     if (!asm.tus_url || !asm.assembly_ssl_url) {
       throw new OaseError('Transloadit returned no tus_url for the assembly.');
     }
+    const tusUrl = this.assertTransloaditUrl(asm.tus_url, serviceUrl.origin, 'Transloadit tus_url');
     const b64 = (v: string) => Buffer.from(v, 'utf8').toString('base64');
-    const create = await this.raw(asm.tus_url, {
+    const create = await this.raw(tusUrl.href, {
       method: 'POST',
       timeoutMs: MEDIA_TIMEOUT_MS,
+      redirect: 'manual',
       headers: {
         'tus-resumable': '1.0.0',
         'upload-length': String(body.length),
@@ -617,16 +666,26 @@ export class OaseClient {
         ].join(','),
       },
     });
+    if (create.status >= 300 && create.status < 400) {
+      await create.body?.cancel().catch(() => undefined);
+      throw new OaseError(`Refusing redirect from Transloadit tus create (${create.status}).`, create.status);
+    }
     if (!create.ok) throw new OaseError(`Upload create failed (${create.status}).`, create.status);
     const location = create.headers.get('location');
     if (!location) throw new OaseError('Upload create returned no Location.');
-    const uploadURL = new URL(location, asm.tus_url).toString();
+    const uploadUrlObj = this.assertTransloaditUrl(
+      new URL(location, tusUrl.href).toString(),
+      serviceUrl.origin,
+      'Transloadit upload Location',
+    );
+    const uploadURL = uploadUrlObj.href;
     let offset = 0;
     while (offset < body.length) {
       const chunk = body.subarray(offset, offset + TUS_CHUNK_BYTES);
       const res = await this.raw(uploadURL, {
         method: 'PATCH',
         timeoutMs: MEDIA_TIMEOUT_MS,
+        redirect: 'manual',
         headers: {
           'tus-resumable': '1.0.0',
           'content-type': 'application/offset+octet-stream',
@@ -634,6 +693,10 @@ export class OaseClient {
         },
         body: new Uint8Array(chunk),
       });
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new OaseError(`Refusing redirect from Transloadit upload chunk (${res.status}).`, res.status);
+      }
       if (!res.ok) throw new OaseError(`Upload failed (${res.status}).`, res.status);
       const next = Number(res.headers.get('upload-offset'));
       offset = Number.isFinite(next) && next > offset ? next : offset + chunk.length;
@@ -892,10 +955,12 @@ export class OaseClient {
       const bundle = m.body_cipher_bundle as CipherBundle | undefined;
       let text: string | undefined;
       if (type === 'message' && bundle && !deleted) {
-        try {
-          text = await this.decrypt(bundle);
-        } catch {
-          /* leave undefined */
+        if (!bundle.oaseId || bundle.oaseId === oaseId) {
+          try {
+            text = await this.decrypt({ ...bundle, oaseId });
+          } catch {
+            /* leave undefined */
+          }
         }
       }
       const id = String(m.id ?? '');
@@ -919,11 +984,14 @@ export class OaseClient {
         let emoji: string | undefined;
         if (r.reaction != null) {
           emoji = String(r.reaction);
-        } else if (r.reaction_cipher_bundle) {
-          try {
-            emoji = await this.decrypt(r.reaction_cipher_bundle as CipherBundle);
-          } catch {
-            /* skip undecryptable */
+        } else if (r.reaction_cipher_bundle && typeof r.reaction_cipher_bundle === 'object') {
+          const rb = r.reaction_cipher_bundle as CipherBundle;
+          if (!rb.oaseId || rb.oaseId === oaseId) {
+            try {
+              emoji = await this.decrypt({ ...rb, oaseId });
+            } catch {
+              /* skip undecryptable */
+            }
           }
         }
         decodedReactions.push({ by, mine: by === me, emoji });
@@ -974,7 +1042,8 @@ export class OaseClient {
     if (!bundle || typeof bundle !== 'object') return undefined;
     try {
       const b = bundle as CipherBundle;
-      const text = await this.decrypt({ ...b, oaseId: b.oaseId || oaseId });
+      if (b.oaseId && b.oaseId !== oaseId) return undefined;
+      const text = await this.decrypt({ ...b, oaseId });
       return text || undefined;
     } catch {
       return undefined;
@@ -1005,6 +1074,31 @@ export class OaseClient {
     };
   }
 
+  private assertAllowedMediaUrl(rawUrl: string, base?: string): URL {
+    let u: URL;
+    try {
+      u = base ? new URL(rawUrl, base) : new URL(rawUrl);
+    } catch {
+      throw new OaseError('Invalid Oase attachment URL.');
+    }
+    if (u.username || u.password) {
+      throw new OaseError('Refusing Oase attachment URL with embedded credentials.');
+    }
+    const apiOrigin = new URL(this.config.apiRoot).origin;
+    const isMockLoopback =
+      this.allowHttpForMock && (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.origin === apiOrigin);
+    if (u.protocol !== 'https:' && !(isMockLoopback && u.protocol === 'http:')) {
+      throw new OaseError('Refusing non-HTTPS Oase attachment URL.');
+    }
+    if (!isMockLoopback && u.port && u.port !== '443') {
+      throw new OaseError('Refusing Oase attachment URL on non-standard port.');
+    }
+    if (!OASE_MEDIA_HOST_RE.test(u.hostname) && !isMockLoopback) {
+      throw new OaseError(`Refusing to fetch Oase attachment from non-allowlisted host: ${u.hostname}`);
+    }
+    return u;
+  }
+
   private async downloadMediaItem(oaseId: string, item: Record<string, unknown>): Promise<Buffer> {
     let url = asString(item.url) ?? asString(item.original_url);
     if (!url) {
@@ -1018,18 +1112,45 @@ export class OaseClient {
       }
     }
     if (!url) throw new OaseError('This attachment has no downloadable URL.');
-    const checked = assertHttpsUrl(url, 'Oase attachment', this.allowHttpForMock);
-    const res = await this.fetchImpl(checked, { signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });
-    if (!res.ok) throw new OaseError(`Attachment download failed (${res.status}).`, res.status);
-    const declared = Number(res.headers.get('content-length') || 0);
-    if (declared > MAX_MEDIA_BYTES) {
-      throw new OaseError(`Attachment too large (${declared} bytes; limit ${MAX_MEDIA_BYTES}).`);
+
+    const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
+    let currentUrl = this.assertAllowedMediaUrl(url);
+    let res: Response | undefined;
+
+    for (let hop = 0; hop <= MAX_MEDIA_REDIRECTS; hop++) {
+      const r = await this.fetchImpl(currentUrl.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        await r.body?.cancel().catch(() => undefined);
+        if (!loc) {
+          throw new OaseError(`Attachment download redirect missing Location (${r.status}).`, r.status);
+        }
+        if (hop === MAX_MEDIA_REDIRECTS) {
+          throw new OaseError('Too many redirects downloading Oase attachment.');
+        }
+        currentUrl = this.assertAllowedMediaUrl(loc, currentUrl.href);
+        continue;
+      }
+      res = r;
+      break;
     }
-    const data = Buffer.from(await res.arrayBuffer());
-    if (data.length > MAX_MEDIA_BYTES) {
-      throw new OaseError(`Attachment too large (${data.length} bytes; limit ${MAX_MEDIA_BYTES}).`);
+
+    if (!res) throw new OaseError('Too many redirects downloading Oase attachment.');
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new OaseError(`Attachment download failed (${res.status}).`, res.status);
     }
-    return data;
+
+    try {
+      return await readBufferBounded(res, MAX_MEDIA_BYTES, 'Oase attachment');
+    } catch (e) {
+      if (e instanceof OaseError) throw e;
+      throw new OaseError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async fetchMedia(oaseId: string, messageId: string, index = 0): Promise<FetchedMedia> {
@@ -1054,6 +1175,8 @@ export class OaseClient {
     try {
       data = await this.downloadMediaItem(oaseId, item);
     } catch (e) {
+      const retryableStatus = e instanceof OaseError && (e.status === 401 || e.status === 403 || e.status === 404 || e.status === 410);
+      if (!retryableStatus) throw e;
       this.rawMediaByMessage.delete(messageId);
       await this.chatEvolve(oaseId, '').catch(() => {});
       let fresh = this.rawMediaByMessage.get(messageId)?.[index];
@@ -1070,7 +1193,13 @@ export class OaseClient {
     const container = parseEncryptedContainer(data);
     if (container) {
       const { metadata, cipherWithTag } = container;
-      const key = await this.fetchRawKey(metadata.oaseId || oaseId, metadata.kid);
+      if (metadata.oaseId && metadata.oaseId !== oaseId) {
+        throw new OaseError('Refusing encrypted attachment whose metadata.oaseId does not match the requested oase.');
+      }
+      if (cipherWithTag.length < 16) {
+        throw new OaseError('Invalid encrypted attachment container (ciphertext too short).');
+      }
+      const key = await this.fetchRawKey(oaseId, metadata.kid);
       const keyBuf = Buffer.from(key.base64, 'base64');
       const iv = Buffer.from(metadata.ivBase64, 'base64');
       const tag = cipherWithTag.subarray(cipherWithTag.length - 16);

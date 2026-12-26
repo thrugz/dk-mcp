@@ -7,6 +7,7 @@
  * filter (`courseFilter=-1`) and the weekly note from its unmerged PR #104.
  */
 
+import { redact } from '../../log.js';
 import { htmlToText } from '../text.js';
 import { localDateTime } from '../time.js';
 import type { Child } from '../family.js';
@@ -15,6 +16,7 @@ import {
   DESKTOP_UA,
   freshHttp,
   shared,
+  stripLocationQuery,
   type Vendor,
   type VendorContext,
   type VendorResult,
@@ -83,7 +85,7 @@ export const easyiqLegacy: Vendor = {
       try {
         await legacyChild(ctx, widgetId, child, out);
       } catch (e) {
-        out.warnings.push(`EasyIQ (${ctx.label(child)}): ${(e as Error).message}`);
+        out.warnings.push(redact(`EasyIQ (${ctx.label(child)}): ${(e as Error).message}`));
       }
     }
     return out;
@@ -114,7 +116,7 @@ async function legacyChild(ctx: VendorContext, widgetId: string, child: Child, o
   );
   const data = vendorJson<{ Events?: Array<Record<string, unknown>>; ErrorCode?: string; ErrorDescription?: string }>('EasyIQ', res);
   if (data.ErrorCode && data.ErrorCode !== '0') {
-    out.warnings.push(`EasyIQ (${ctx.label(child)}): ${data.ErrorDescription ?? `error ${data.ErrorCode}`}`);
+    out.warnings.push(redact(`EasyIQ (${ctx.label(child)}): ${data.ErrorDescription ?? `error ${data.ErrorCode}`}`));
     return;
   }
   for (const e of data.Events ?? []) {
@@ -188,7 +190,7 @@ export const easyiqSkoleportal: Vendor = {
           }
         }
       } catch (e) {
-        out.warnings.push(`EasyIQ SkolePortal (${ctx.label(child)}): ${(e as Error).message}`);
+        out.warnings.push(redact(`EasyIQ SkolePortal (${ctx.label(child)}): ${(e as Error).message}`));
       }
     }
     return out;
@@ -216,7 +218,7 @@ export const easyiqLektier: Vendor = {
       return http.request(`${PORTAL}/Aula/AuthenticateAulaUser`, { ...opts(withIds[0]!, token), method: 'POST' });
     });
     if (authRes.status >= 300 && authRes.status < 400) {
-      throw new VendorError(`EasyIQ Lektier redirected to ${authRes.headers.get('location') ?? 'a login page'} (session not accepted).`);
+      throw new VendorError(redact(`EasyIQ Lektier redirected to ${stripLocationQuery(authRes.headers.get('location'))} (session not accepted).`));
     }
     if (authRes.status < 200 || authRes.status >= 300) {
       throw new VendorError(`EasyIQ Lektier authentication answered HTTP ${authRes.status}.`);
@@ -237,7 +239,7 @@ export const easyiqLektier: Vendor = {
         const events = vendorJson<unknown>('EasyIQ Lektier', await http.request(`${PORTAL}/AulaHuskeliste/GetWeekplanEvents?${q}`, opts(child)));
         for (const e of asList(events)) out.items.push(portalItem(ctx, child, 'EasyIQ Lektier', e, 'homework'));
       } catch (e) {
-        out.warnings.push(`EasyIQ Lektier (${ctx.label(child)}): ${(e as Error).message}`);
+        out.warnings.push(redact(`EasyIQ Lektier (${ctx.label(child)}): ${(e as Error).message}`));
       }
     }
     return out;

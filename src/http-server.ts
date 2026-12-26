@@ -1,7 +1,7 @@
 /**
  * Public, stateless, read-only Streamable HTTP MCP server (`dk-mcp serve-http`).
  * Built for hosting on https://dkmcp.dk/mcp with zero privacy risk:
- *   - Exposes ONLY public Danish tools (34 modules, 65 tools) with URL filtering (`?services=`),
+ *   - Exposes ONLY public Danish tools (34 modules, 66 tools) with URL filtering (`?services=`),
  *     topic bundles (`/mcp/everyday`, `/mcp/shopping`, `/mcp/home`, `/mcp/civic`), and a 2-tool
  *     compact router (`/mcp/compact` or `?mode=compact`).
  *   - Zero login, zero cookies, zero MitID, zero personal data stored or processed.
@@ -13,6 +13,7 @@
  */
 
 import { createServer as createHttpServer, IncomingMessage, Server, ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   parsePublicSelection,
@@ -47,7 +48,7 @@ import { DK_ICON_ROUTES } from './ui/flag-icon.js';
 import { renderLandingPage } from './ui/landing.js';
 import { detectLang } from './ui/i18n.js';
 import { VERSION } from './version.js';
-import { createManoSpokeFromEnv, ManoSpoke } from './mano.js';
+import { createManoSpokeFromEnv, ManoSpoke, matchDecoy } from './mano.js';
 import { createManoAnalyticsFromEnv, ManoAnalyticsProxy } from './analytics.js';
 
 export interface HttpServerOptions {
@@ -148,15 +149,19 @@ export class RateLimiter {
   }
 }
 
-function normalizeIp(raw: string): string {
+export function normalizeIp(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'unknown';
-  const unmapped = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  const unmapped = /^::ffff:/i.test(trimmed) ? trimmed.slice(7) : trimmed;
   return unmapped.slice(0, 64);
 }
 
+function isLoopbackPeerIp(ip: string): boolean {
+  return ip === '::1' || ip === '127.0.0.1' || ip.startsWith('127.');
+}
+
 function isPrivateOrLoopbackIp(ip: string): boolean {
-  if (ip === '::1' || ip === '127.0.0.1' || ip.startsWith('127.')) return true;
+  if (isLoopbackPeerIp(ip)) return true;
   if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
   const m172 = /^172\.(\d+)\./.exec(ip);
   if (m172) {
@@ -181,6 +186,10 @@ function resolveTrustProxyHops(opt: number | boolean | undefined, envVal: string
   return 'auto';
 }
 
+function resolveEffectiveProxyHops(peer: string, trustProxy: number | 'auto'): number {
+  return trustProxy === 'auto' ? (isPrivateOrLoopbackIp(peer) ? 1 : 0) : trustProxy;
+}
+
 /**
  * Extract the client IP safely without allowing leftmost X-Forwarded-For spoofing.
  * Reverse proxies (Traefik/Coolify, Caddy, Nginx) append the real client IP to the
@@ -189,7 +198,7 @@ function resolveTrustProxyHops(opt: number | boolean | undefined, envVal: string
  */
 export function extractClientIp(req: IncomingMessage, trustProxy: number | 'auto' = 'auto'): string {
   const peer = normalizeIp(req.socket?.remoteAddress ?? 'unknown');
-  const hops = trustProxy === 'auto' ? (isPrivateOrLoopbackIp(peer) ? 1 : 0) : trustProxy;
+  const hops = resolveEffectiveProxyHops(peer, trustProxy);
   if (hops > 0) {
     const xff = req.headers['x-forwarded-for'];
     const raw = Array.isArray(xff) ? xff.join(',') : xff;
@@ -200,7 +209,10 @@ export function extractClientIp(req: IncomingMessage, trustProxy: number | 'auto
         .filter(Boolean);
       if (parts.length > 0) {
         const idx = Math.max(0, parts.length - hops);
-        return normalizeIp(parts[idx]!);
+        const candidate = normalizeIp(parts[idx]!);
+        if (isIP(candidate) !== 0) {
+          return candidate;
+        }
       }
     }
   }
@@ -234,20 +246,27 @@ function isLoopbackOriginHeader(origin: string): boolean {
   }
 }
 
-function isHttpsRequest(req: IncomingMessage): boolean {
-  const xfp = req.headers['x-forwarded-proto'];
-  if (typeof xfp === 'string' && xfp.split(',')[0]!.trim().toLowerCase() === 'https') return true;
-  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+export function isHttpsRequest(req: IncomingMessage, trustProxy: number | 'auto' = 'auto'): boolean {
+  if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted) return true;
+  const peer = normalizeIp(req.socket?.remoteAddress ?? 'unknown');
+  const hops = resolveEffectiveProxyHops(peer, trustProxy);
+  if (hops > 0) {
+    const xfp = req.headers['x-forwarded-proto'];
+    const raw = Array.isArray(xfp) ? xfp.join(',') : xfp;
+    if (typeof raw === 'string' && raw.split(',')[0]!.trim().toLowerCase() === 'https') return true;
+  }
+  return false;
 }
 
-function setBaseSecurityHeaders(
+function applyBaseSecurityHeaders(
   res: ServerResponse,
   req: IncomingMessage,
   kind: 'html' | 'api',
   scriptHash?: string,
   allowSelfScript = false,
+  trustProxy: number | 'auto' = 'auto',
 ): void {
-  const https = isHttpsRequest(req);
+  const https = isHttpsRequest(req, trustProxy);
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('x-frame-options', 'DENY');
   res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
@@ -286,6 +305,8 @@ function setBaseSecurityHeaders(
     res.setHeader('cross-origin-resource-policy', 'cross-origin');
   }
 }
+
+const serverShutdownHooks = new WeakMap<Server, () => Promise<void>>();
 
 function setCors(res: ServerResponse, req: IncomingMessage, corsOrigin: string, allowedOrigins: Set<string> | null): void {
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
@@ -451,9 +472,9 @@ fi
 
 cd "$DIR"
 if [ -f package-lock.json ]; then
-  npm ci --no-fund --no-audit
+  npm ci --ignore-scripts --no-fund --no-audit
 else
-  npm install --no-fund --no-audit
+  npm install --ignore-scripts --no-fund --no-audit
 fi
 npm run build
 node dist/index.js setup --write
@@ -670,6 +691,14 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     }
   };
 
+  const setBaseSecurityHeaders = (
+    res: ServerResponse,
+    req: IncomingMessage,
+    kind: 'html' | 'api',
+    scriptHash?: string,
+    allowSelfScript = false,
+  ): void => applyBaseSecurityHeaders(res, req, kind, scriptHash, allowSelfScript, trustProxy);
+
   const server = createHttpServer((req, res) => {
     void handleRequest(req, res).catch((err: unknown) => {
       log(`dk-mcp unhandled HTTP error: ${err instanceof Error ? err.message : String(err)}`);
@@ -687,10 +716,26 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     const isRead = method === 'GET' || method === 'HEAD';
     const headOnly = method === 'HEAD';
 
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      setBaseSecurityHeaders(res, req, 'api');
+      sendJson(res, 400, { error: 'Malformed request URL.' }, { 'cache-control': 'no-store' }, headOnly);
+      return;
+    }
+
     // Host header validation (DNS rebinding defense when allowlisted or loopback-bound)
+    // Exempt direct loopback-peer GET/HEAD /health so Docker HEALTHCHECK succeeds with DK_HTTP_ALLOWED_HOSTS.
+    const peerIp = normalizeIp(req.socket?.remoteAddress ?? 'unknown');
+    const isLoopbackHealthCheck = isRead && url.pathname === '/health' && isLoopbackPeerIp(peerIp);
     const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
     const hostHostname = rawHost.replace(/:\d+$/, '').toLowerCase();
-    if (allowedHosts && (!rawHost || (!allowedHosts.has(rawHost.toLowerCase()) && !allowedHosts.has(hostHostname)))) {
+    if (
+      allowedHosts &&
+      !isLoopbackHealthCheck &&
+      (!rawHost || (!allowedHosts.has(rawHost.toLowerCase()) && !allowedHosts.has(hostHostname)))
+    ) {
       setBaseSecurityHeaders(res, req, 'api');
       sendJson(res, 403, { error: 'Forbidden host.' }, { 'cache-control': 'no-store' }, headOnly);
       return;
@@ -698,15 +743,6 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     if (loopbackOnly && (!rawHost || !isLoopbackHostHeader(rawHost))) {
       setBaseSecurityHeaders(res, req, 'api');
       sendJson(res, 403, { error: 'Forbidden host.' }, { 'cache-control': 'no-store' }, headOnly);
-      return;
-    }
-
-    let url: URL;
-    try {
-      url = new URL(req.url ?? '/', 'http://localhost');
-    } catch {
-      setBaseSecurityHeaders(res, req, 'api');
-      sendJson(res, 400, { error: 'Malformed request URL.' }, { 'cache-control': 'no-store' }, headOnly);
       return;
     }
 
@@ -719,6 +755,22 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     }
 
     const ip = extractClientIp(req, trustProxy);
+    if (mano && matchDecoy(url.pathname) && !(mano.isBanned(ip) && mano.isSwitchEnabled('ban_enforcement'))) {
+      const rl = readLimiter.check(ip);
+      setRateLimitHeaders(res, rl);
+      if (!rl.allowed) {
+        setBaseSecurityHeaders(res, req, 'api');
+        noteRateLimited(ip, url.pathname, req);
+        sendJson(
+          res,
+          429,
+          { error: 'Rate limit exceeded. Please slow down.' },
+          { 'cache-control': 'no-store', 'retry-after': String(rl.resetSeconds) },
+          headOnly,
+        );
+        return;
+      }
+    }
     if (mano && mano.guard(req, res, url.pathname, ip)) return;
 
     if (url.pathname === '/health' && isRead) {
@@ -742,6 +794,19 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
 
     if (url.pathname === '/a.js' && isRead) {
       setBaseSecurityHeaders(res, req, 'api');
+      const rl = readLimiter.check(ip);
+      setRateLimitHeaders(res, rl);
+      if (!rl.allowed) {
+        noteRateLimited(ip, url.pathname, req);
+        sendJson(
+          res,
+          429,
+          { error: 'Rate limit exceeded. Please slow down.' },
+          { 'cache-control': 'no-store', 'retry-after': String(rl.resetSeconds) },
+          headOnly,
+        );
+        return;
+      }
       if (!analytics?.enabled) {
         sendBody(req, res, 404, 'text/plain; charset=utf-8', '', { 'cache-control': 'no-store' });
         return;
@@ -995,7 +1060,12 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
       }
       if (!prefersJson(req.headers.accept)) {
         const queryLangRaw = (url.searchParams.get('lang') ?? '').trim().toLowerCase();
-        const explicitLang = queryLangRaw === 'da' || queryLangRaw === 'en' ? queryLangRaw : undefined;
+        const explicitLang =
+          queryLangRaw === 'da' || queryLangRaw.startsWith('da-') || queryLangRaw.startsWith('da_')
+            ? 'da'
+            : queryLangRaw === 'en' || queryLangRaw.startsWith('en-') || queryLangRaw.startsWith('en_')
+              ? 'en'
+              : undefined;
         const lang = detectLang(req.headers['accept-language'], explicitLang);
         const pulseSnap = await getSsrPulse();
         const statsSnap = stats.snapshot();
@@ -1060,9 +1130,18 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
     }
 
     const mcpPathMatch = url.pathname === '/mcp' || url.pathname.startsWith('/mcp/');
-    const mcpSubpath = url.pathname.startsWith('/mcp/') ? url.pathname.slice(5).replace(/\/+$/, '') : '';
+    const rawMcpSubpath = url.pathname.startsWith('/mcp/') ? url.pathname.slice(5).replace(/\/+$/, '') : '';
+    let mcpSubpath = '';
+    let mcpSubpathValid = true;
+    if (rawMcpSubpath) {
+      try {
+        mcpSubpath = decodeURIComponent(rawMcpSubpath);
+      } catch {
+        mcpSubpathValid = false;
+      }
+    }
     const isKnownMcpSubpath =
-      !mcpSubpath || mcpSubpath === 'compact' || resolvePublicBundle(mcpSubpath) !== undefined;
+      mcpSubpathValid && (!mcpSubpath || mcpSubpath === 'compact' || resolvePublicBundle(mcpSubpath) !== undefined);
 
     if (mcpPathMatch && isKnownMcpSubpath) {
       setBaseSecurityHeaders(res, req, 'api');
@@ -1224,7 +1303,10 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
             error: { code: -32603, message: 'Internal server error' },
             id: null,
           });
+        } else if (!res.writableEnded) {
+          res.end();
         }
+        cleanup();
       } finally {
         if (res.writableEnded || !mcpServer || !transport) cleanup();
       }
@@ -1251,15 +1333,42 @@ export function createPublicHttpApp(opts: HttpServerOptions = {}): Server {
   server.keepAliveTimeout = 5_000;
   server.maxHeadersCount = 64;
 
+  let manoStopPromise: Promise<void> | undefined;
+  const stopManoOnce = (): Promise<void> => {
+    if (!mano) return Promise.resolve();
+    if (!manoStopPromise) manoStopPromise = mano.stop().catch(() => undefined);
+    return manoStopPromise;
+  };
+  serverShutdownHooks.set(server, stopManoOnce);
+
   server.on('close', () => {
     statusMonitor.stop();
-    void mano?.stop();
+    void stopManoOnce();
   });
   return server;
 }
 
+export function resolveHttpPort(optPort: number | undefined, env: NodeJS.ProcessEnv = process.env): number {
+  if (optPort !== undefined) {
+    if (!Number.isInteger(optPort) || optPort < 0 || optPort > 65535) {
+      throw new Error(`Invalid HTTP port "${optPort}". Expected an integer between 1 and 65535.`);
+    }
+    return optPort;
+  }
+  const rawEnv = env.PORT?.trim() || env.DK_HTTP_PORT?.trim() || '';
+  if (!rawEnv) return 3000;
+  if (!/^\d+$/.test(rawEnv)) {
+    throw new Error(`Invalid PORT/DK_HTTP_PORT "${rawEnv}". Expected an integer between 1 and 65535.`);
+  }
+  const parsed = Number(rawEnv);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`Invalid PORT/DK_HTTP_PORT "${rawEnv}". Expected an integer between 1 and 65535.`);
+  }
+  return parsed;
+}
+
 export async function runPublicHttp(opts: HttpServerOptions = {}): Promise<Server> {
-  const port = opts.port ?? (Number(process.env.PORT || process.env.DK_HTTP_PORT) || 3000);
+  const port = resolveHttpPort(opts.port, process.env);
   const explicitHost = opts.host ?? process.env.HOST ?? process.env.DK_HTTP_HOST;
   const host = explicitHost ?? '::';
   const log = opts.log ?? ((s: string) => process.stderr.write(`${s}\n`));
@@ -1280,9 +1389,11 @@ export async function runPublicHttp(opts: HttpServerOptions = {}): Promise<Serve
     }, 8_000);
     forceTimer.unref?.();
     server.close(() => {
-      clearTimeout(forceTimer);
-      stats.flushNow();
-      process.exit(0);
+      void (serverShutdownHooks.get(server)?.() ?? Promise.resolve()).finally(() => {
+        clearTimeout(forceTimer);
+        stats.flushNow();
+        process.exit(0);
+      });
     });
   };
   process.once('SIGTERM', () => shutdown('SIGTERM'));

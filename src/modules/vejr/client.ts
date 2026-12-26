@@ -108,7 +108,7 @@ const WMO: Record<number, string> = {
 
 function describeWmo(code?: number | null): string {
   if (typeof code !== 'number' || !Number.isFinite(code)) return 'Ukendt vejr';
-  return WMO[code] ?? `WMO ${code}`;
+  return Object.hasOwn(WMO, code) ? WMO[code]! : `WMO ${code}`;
 }
 
 export interface WeatherForecast {
@@ -146,7 +146,7 @@ export class VejrClient {
     const clean = place.trim();
     if (!clean) throw new Error('Place name cannot be empty.');
     const key = clean.toLowerCase();
-    const known = DK_CITIES[key];
+    const known = Object.hasOwn(DK_CITIES, key) ? DK_CITIES[key] : undefined;
     if (known) return known;
 
     const cached = this.placeCache.get(key);
@@ -185,6 +185,9 @@ export class VejrClient {
 
   async forecast(place: string, days = 3): Promise<WeatherForecast> {
     const loc = await this.resolvePlace(place);
+    if (!Number.isFinite(loc.lat) || !Number.isFinite(loc.lon)) {
+      throw new Error(`Invalid coordinates resolved for "${place}".`);
+    }
     const cappedDays = Math.min(Math.max(days, 1), 7);
     const cacheKey = `${loc.lat.toFixed(3)},${loc.lon.toFixed(3)}:${cappedDays}`;
     const hit = this.forecastCache.get(cacheKey);
@@ -206,57 +209,87 @@ export class VejrClient {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) throw new Error(`DMI/Open-Meteo answered HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      current?: {
-        time: string;
-        temperature_2m?: number | null;
-        apparent_temperature?: number | null;
-        precipitation?: number | null;
-        wind_speed_10m?: number | null;
-        weather_code?: number | null;
-      };
-      daily?: {
-        time?: string[];
-        weather_code?: (number | null)[];
-        temperature_2m_max?: (number | null)[];
-        temperature_2m_min?: (number | null)[];
-        precipitation_sum?: (number | null)[];
-        wind_speed_10m_max?: (number | null)[];
-      };
-    };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error(`DMI/Open-Meteo answered HTTP ${res.status}`);
+    }
+    const raw: unknown = await res.json();
+    const data =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { current?: unknown; daily?: unknown }) : {};
 
-    const dailyRaw = data.daily;
-    const daily = (dailyRaw?.time ?? []).map((date, i) => {
-      const minV = dailyRaw?.temperature_2m_min?.[i];
-      const maxV = dailyRaw?.temperature_2m_max?.[i];
-      const windV = dailyRaw?.wind_speed_10m_max?.[i];
-      const precipV = dailyRaw?.precipitation_sum?.[i];
-      return {
+    const dailyRaw =
+      data.daily && typeof data.daily === 'object' && !Array.isArray(data.daily)
+        ? (data.daily as {
+            time?: unknown;
+            weather_code?: unknown;
+            temperature_2m_max?: unknown;
+            temperature_2m_min?: unknown;
+            precipitation_sum?: unknown;
+            wind_speed_10m_max?: unknown;
+          })
+        : undefined;
+    const dailyTimes = Array.isArray(dailyRaw?.time) ? dailyRaw.time : [];
+    const dailyMin = Array.isArray(dailyRaw?.temperature_2m_min) ? dailyRaw.temperature_2m_min : [];
+    const dailyMax = Array.isArray(dailyRaw?.temperature_2m_max) ? dailyRaw.temperature_2m_max : [];
+    const dailyWind = Array.isArray(dailyRaw?.wind_speed_10m_max) ? dailyRaw.wind_speed_10m_max : [];
+    const dailyPrecip = Array.isArray(dailyRaw?.precipitation_sum) ? dailyRaw.precipitation_sum : [];
+    const dailyCodes = Array.isArray(dailyRaw?.weather_code) ? dailyRaw.weather_code : [];
+
+    const daily: WeatherForecast['daily'] = [];
+    for (let i = 0; i < dailyTimes.length; i++) {
+      const date = dailyTimes[i];
+      if (typeof date !== 'string') continue;
+      const minV = dailyMin[i];
+      const maxV = dailyMax[i];
+      const windV = dailyWind[i];
+      const precipV = dailyPrecip[i];
+      const codeV = dailyCodes[i];
+      daily.push({
         date,
         minC: typeof minV === 'number' && Number.isFinite(minV) ? minV : undefined,
         maxC: typeof maxV === 'number' && Number.isFinite(maxV) ? maxV : undefined,
         precipMm: typeof precipV === 'number' && Number.isFinite(precipV) ? precipV : 0,
         maxWindMs: typeof windV === 'number' && Number.isFinite(windV) ? windV : undefined,
-        condition: describeWmo(dailyRaw?.weather_code?.[i]),
-      };
-    });
+        condition: describeWmo(typeof codeV === 'number' ? codeV : undefined),
+      });
+    }
+
+    const currentRaw =
+      data.current && typeof data.current === 'object' && !Array.isArray(data.current)
+        ? (data.current as {
+            time?: unknown;
+            temperature_2m?: unknown;
+            apparent_temperature?: unknown;
+            precipitation?: unknown;
+            wind_speed_10m?: unknown;
+            weather_code?: unknown;
+          })
+        : undefined;
 
     const forecast: WeatherForecast = {
       place: loc.name,
       lat: loc.lat,
       lon: loc.lon,
-      current: data.current
+      current: currentRaw
         ? {
-            time: data.current.time,
-            tempC: typeof data.current.temperature_2m === 'number' && Number.isFinite(data.current.temperature_2m) ? data.current.temperature_2m : undefined,
-            feelsLikeC:
-              typeof data.current.apparent_temperature === 'number' && Number.isFinite(data.current.apparent_temperature)
-                ? data.current.apparent_temperature
+            time: typeof currentRaw.time === 'string' ? currentRaw.time : 'now',
+            tempC:
+              typeof currentRaw.temperature_2m === 'number' && Number.isFinite(currentRaw.temperature_2m)
+                ? currentRaw.temperature_2m
                 : undefined,
-            windMs: typeof data.current.wind_speed_10m === 'number' && Number.isFinite(data.current.wind_speed_10m) ? data.current.wind_speed_10m : undefined,
-            precipMm: typeof data.current.precipitation === 'number' && Number.isFinite(data.current.precipitation) ? data.current.precipitation : 0,
-            condition: describeWmo(data.current.weather_code),
+            feelsLikeC:
+              typeof currentRaw.apparent_temperature === 'number' && Number.isFinite(currentRaw.apparent_temperature)
+                ? currentRaw.apparent_temperature
+                : undefined,
+            windMs:
+              typeof currentRaw.wind_speed_10m === 'number' && Number.isFinite(currentRaw.wind_speed_10m)
+                ? currentRaw.wind_speed_10m
+                : undefined,
+            precipMm:
+              typeof currentRaw.precipitation === 'number' && Number.isFinite(currentRaw.precipitation)
+                ? currentRaw.precipitation
+                : 0,
+            condition: describeWmo(typeof currentRaw.weather_code === 'number' ? currentRaw.weather_code : undefined),
           }
         : undefined,
       daily,

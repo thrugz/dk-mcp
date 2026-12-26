@@ -4,7 +4,7 @@
   "display_name": "DK-MCP",
   "version": "0.2.0",
   "icon": "icon.png",
-  "description": "One MCP server for everyday life in Denmark (39 modules): DBA.dk, Theta, GulogGratis, Danske Priser, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Domsdatabasen, Statstidende, FindSmiley, Udinaturen Shelters, Arter.dk & Svampeatlas, Havneguide, Broer & Færger, Nettariffer & Fjernvarme, Min.Medicin.dk, Bibliotek.dk & eReolen, Offentlige Udbud, Bruun Rasmussen, Affald, Svømmehaller, Elpriser & CO2, CVR, Adressevælger, DMI Weather, Sea Temp, Pollen/AQI, DR Nyheder, Folketinget, Danmarks Statistik, Holidays, Valuta, REMA 1000, plus local Bank (PSD2), Aula, Holdsport, Nemlig.com, Theta personal, and Oase.",
+  "description": "One MCP server for everyday life in Denmark (40 modules): DBA.dk, Theta, GulogGratis, Danske Priser, Boligsiden/BBR/Realkredit, Motorregister, Tilbudsaviser, Retsinformation, Domsdatabasen, Statstidende, FindSmiley, Udinaturen Shelters, Arter.dk & Svampeatlas, Havneguide, Broer & Færger, Nettariffer & Fjernvarme, Min.Medicin.dk, Bibliotek.dk & eReolen, Offentlige Udbud, Bruun Rasmussen, Affald, Svømmehaller, Elpriser & CO2, CVR, Adressevælger, DMI Weather, Sea Temp, Pollen/AQI, DR Nyheder, Folketinget, Danmarks Statistik, Holidays, Valuta, REMA 1000, plus local Bank (PSD2), Aula, Holdsport, Nemlig.com, Theta personal, Oase, and Tradera.",
   "author": {
     "name": "Skarnlabs",
     "url": "https://skarnlabs.dk"
@@ -30,7 +30,7 @@
     "services": {
       "type": "string",
       "title": "Enabled Danish services",
-      "description": "Comma-separated list: dba, theta, oase, guloggratis, priser, bolig, bil, tilbud, love, svoemmehal, elpriser, rema, cvr, adresser, vejr, hav, luft, dr, folketinget, dst, kalender, valuta, udinaturen, arter, havne, broer, findsmiley, domme, statstidende, energi, medicin, bibliotek, udbud, auktioner, affald, bank, aula, holdsport, nemlig (or 'all').",
+      "description": "Comma-separated list: dba, theta, oase, tradera, guloggratis, priser, bolig, bil, tilbud, love, svoemmehal, elpriser, rema, cvr, adresser, vejr, hav, luft, dr, folketinget, dst, kalender, valuta, udinaturen, arter, havne, broer, findsmiley, domme, statstidende, energi, medicin, bibliotek, udbud, auktioner, affald, bank, aula, holdsport, nemlig (or 'all').",
       "default": "all",
       "required": false
     },

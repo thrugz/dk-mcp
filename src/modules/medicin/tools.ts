@@ -13,7 +13,12 @@ export function registerMedicinTools(server: McpServer, client: MedicinClient = 
       description:
         'Search Danish prescription and OTC medicines by brand name or active substance on Min.Medicin.dk (e.g. "Panodil", "Ipren", "Cetirizin", "Paracetamol"). Returns official Danish preparation IDs and links.',
       inputSchema: {
-        query: z.string().min(2).describe('Medicine brand name or active ingredient, e.g. "Panodil", "Ibuprofen", "Wegovy", "Cetirizin"'),
+        query: z
+          .string()
+          .trim()
+          .min(2)
+          .max(200)
+          .describe('Medicine brand name or active ingredient, e.g. "Panodil", "Ibuprofen", "Wegovy", "Cetirizin"'),
         limit: z.number().int().min(1).max(20).default(10),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
@@ -41,7 +46,12 @@ export function registerMedicinTools(server: McpServer, client: MedicinClient = 
       description:
         'Look up official Danish consumer medicine facts on Min.Medicin.dk by name or preparation ID: what it treats, pregnancy & breastfeeding guidance, alcohol caution, blood donor eligibility, and doping status. Informational only — not medical advice.',
       inputSchema: {
-        medicine: z.string().trim().min(1).describe('Medicine name or Min.Medicin.dk preparation ID, e.g. "Panodil" or "670"'),
+        medicine: z
+          .string()
+          .trim()
+          .min(1)
+          .max(200)
+          .describe('Medicine name or Min.Medicin.dk preparation ID, e.g. "Panodil" or "670"'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

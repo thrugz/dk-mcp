@@ -64,16 +64,23 @@ interface RawDomsCase {
   participants?: { role?: { displayText?: string }; name?: string }[];
 }
 
+/** Strict Domsdatabasen case ID regex (numeric, alphanumeric, or UUID; rejects path traversal and special chars). */
+export const DOMME_CASE_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{0,63}$/;
+
 function mapCase(c: RawDomsCase): CourtCaseSummary {
-  const docs: CourtDocumentSummary[] = (c.documents ?? []).map((d) => ({
+  const rawDocs = Array.isArray(c.documents)
+    ? c.documents.filter((d): d is RawDomsDoc => Boolean(d) && typeof d === 'object' && !Array.isArray(d))
+    : [];
+  const docs: CourtDocumentSummary[] = rawDocs.map((d) => ({
     id: String(d.id ?? ''),
     title: d.displayTitle,
     type: d.documentType?.displayText,
     ecli: d.ecli ?? undefined,
-    verdictDate: d.verdictDateTime ? d.verdictDateTime.slice(0, 10) : undefined,
+    verdictDate: typeof d.verdictDateTime === 'string' ? d.verdictDateTime.slice(0, 10) : undefined,
   }));
   const primaryDoc = docs.find((d) => d.verdictDate || d.ecli) ?? docs[0];
   const id = String(c.id ?? '');
+  const rawSubjects = Array.isArray(c.caseSubjects) ? c.caseSubjects : [];
   return {
     id,
     caseNumber: c.courtCaseNumber || c.caseworkerCaseNumber,
@@ -81,12 +88,14 @@ function mapCase(c: RawDomsCase): CourtCaseSummary {
     instance: c.instance?.displayText,
     profession: c.profession?.displayText,
     caseType: c.caseType?.displayText,
-    subjects: (c.caseSubjects ?? []).map((s) => s.displayText).filter((x): x is string => Boolean(x)),
-    headline: c.headline?.trim() || 'Dansk retsafgørelse',
+    subjects: rawSubjects
+      .map((s) => (s && typeof s === 'object' ? s.displayText : undefined))
+      .filter((x): x is string => typeof x === 'string' && Boolean(x)),
+    headline: typeof c.headline === 'string' && c.headline.trim() ? c.headline.trim() : 'Dansk retsafgørelse',
     verdictDate: primaryDoc?.verdictDate,
     ecli: primaryDoc?.ecli,
     documents: docs,
-    url: `https://domsdatabasen.dk/#/sag/${id}`,
+    url: `https://domsdatabasen.dk/#/sag/${encodeURIComponent(id)}`,
   };
 }
 
@@ -103,12 +112,17 @@ export class DommeClient {
           url,
           withTimeoutInit({ headers: { 'user-agent': UA, accept: 'application/json' } }, 9_500),
         );
-        if (allow404 && res.status === 404) return undefined;
+        if (allow404 && res.status === 404) {
+          await res.body?.cancel().catch(() => undefined);
+          return undefined;
+        }
         if (res.status >= 500 && attempt === 0) {
+          await res.body?.cancel().catch(() => undefined);
           lastErr = new Error(`Domsdatabasen answered HTTP ${res.status}`);
           continue;
         }
         if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
           const err = new Error(`Domsdatabasen answered HTTP ${res.status}`);
           if (res.status < 500) throw err;
           lastErr = err;
@@ -133,30 +147,44 @@ export class DommeClient {
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value as { totalCount: number; cases: CourtCaseSummary[] };
 
     const url = `${DOMS_API}/search?query=${encodeURIComponent(clean)}`;
-    const body = (await this.fetchJson<{ totalCount?: number; cases?: RawDomsCase[] }>(url)) ?? {};
-    const cases = (body.cases ?? []).slice(0, Math.min(Math.max(limit, 1), 20)).map(mapCase);
-    const out = { totalCount: body.totalCount ?? cases.length, cases };
+    const rawBody = await this.fetchJson<unknown>(url);
+    const body =
+      rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+        ? (rawBody as { totalCount?: unknown; cases?: unknown })
+        : {};
+    const rawCases = Array.isArray(body.cases)
+      ? body.cases.filter((c): c is RawDomsCase => Boolean(c) && typeof c === 'object' && !Array.isArray(c))
+      : [];
+    const cases = rawCases.slice(0, Math.min(Math.max(limit, 1), 20)).map(mapCase);
+    const totalCount =
+      typeof body.totalCount === 'number' && Number.isFinite(body.totalCount) ? body.totalCount : cases.length;
+    const out = { totalCount, cases };
     setBoundedCache(this.cache, key, { at: Date.now(), value: out }, 128);
     return out;
   }
 
   async getCase(id: string): Promise<CourtCaseDetail | undefined> {
-    const cleanId = id.replace(/[^0-9a-zA-Z-]/g, '');
-    if (!cleanId) return undefined;
+    const cleanId = id.trim();
+    if (!DOMME_CASE_ID_RE.test(cleanId)) {
+      throw new Error(`Invalid Domsdatabasen case ID: "${id}".`);
+    }
     const key = `g:${cleanId}`;
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value as CourtCaseDetail;
 
     const url = `${DOMS_API}/get/${encodeURIComponent(cleanId)}`;
-    const raw = await this.fetchJson<RawDomsCase>(url, true);
-    if (!raw) return undefined;
+    const rawVal = await this.fetchJson<unknown>(url, true);
+    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) return undefined;
+    const raw = rawVal as RawDomsCase;
     const base = mapCase({ ...raw, id: raw.id ?? cleanId });
+    const rawParticipants = Array.isArray(raw.participants) ? raw.participants : [];
     const detail: CourtCaseDetail = {
       ...base,
       verdictStatus: raw.verdictStatus?.displayText,
       caseworkerCaseNumber: raw.caseworkerCaseNumber,
-      participants: (raw.participants ?? [])
-        .map((p) => [p.role?.displayText, p.name?.replace(/\s+/g, ' ').trim()].filter(Boolean).join(': '))
+      participants: rawParticipants
+        .filter((p): p is { role?: { displayText?: string }; name?: string } => Boolean(p) && typeof p === 'object')
+        .map((p) => [p.role?.displayText, typeof p.name === 'string' ? p.name.replace(/\s+/g, ' ').trim() : undefined].filter(Boolean).join(': '))
         .filter(Boolean)
         .slice(0, 8),
     };

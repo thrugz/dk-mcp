@@ -49,7 +49,7 @@ export class MitidError extends LoginError {}
 export class MitidParallelSessionError extends MitidError {
   constructor() {
     super('MitID reports the account is already in a login elsewhere (parallel session).', {
-      hint: 'Close other Aula/MitID login tabs, wait about a minute, then run `aula-mcp login` again.',
+      hint: 'Close other Aula/MitID login tabs, wait about a minute, then run `dk-mcp login aula` again.',
     });
   }
 }
