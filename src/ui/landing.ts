@@ -907,7 +907,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       studioSource: 'Source (MIT)',
       shareKicker: 'Share DK-MCP',
       shareHeading: 'Pass it on to a Danish group or colleague',
-      shareSub: 'Zero tracking pixels. Danish & open networks first.',
+      shareSub: 'Zero tracking pixels.',
       sharePostText:
         'DK-MCP — one free, EU-hosted open-source MCP link connecting ChatGPT, Claude, Gemini & Cursor to live Danish data (Elpriser, Boligsiden/BBR, Motorregister, Udinaturen, FindSmiley, Domsdatabasen, CVR, DMI, Retsinformation & more).',
       sharePostTitle: 'DK-MCP — Everyday Denmark, connected (free EU-hosted MCP server)',
@@ -2503,7 +2503,7 @@ export function buildCopy(mcpUrl: string, version: string): Record<UiLang, Landi
       studioSource: 'Kildekode (MIT)',
       shareKicker: 'Del DK-MCP',
       shareHeading: 'Del med en dansk gruppe eller kollega',
-      shareSub: 'Ingen tracking-pixels. Danske og åbne netværk først.',
+      shareSub: 'Ingen tracking-pixels.',
       sharePostText:
         'DK-MCP — ét gratis, EU-hostet open-source MCP-link, der kobler ChatGPT, Claude, Gemini og Cursor på live danske data (Elpriser, Boligsiden/BBR, Motorregister, Udinaturen, FindSmiley, Domsdatabasen, CVR, DMI, Retsinformation m.m.).',
       sharePostTitle: 'DK-MCP — Hverdagens Danmark, forbundet (gratis EU-hostet MCP-server)',

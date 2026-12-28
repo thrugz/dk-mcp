@@ -519,6 +519,8 @@ test('public HTTP server exposes all 66 zero-PII Danish tools and blocks persona
       }
     }
     assert.match(htmlText, /Share DK-MCP/);
+    assert.match(htmlText, /data-i18n="shareSub">Zero tracking pixels\.</);
+    assert.doesNotMatch(htmlText, /Danish &(?:amp;)? open networks first/i);
     assert.match(htmlText, /Copy link/);
     assert.match(htmlText, /<div class="quiet-nod" id="quietNod" hidden>/);
     assert.match(htmlText, /Fair play/);
@@ -568,6 +570,8 @@ test('public HTTP server exposes all 66 zero-PII Danish tools and blocks persona
     assert.equal(daHtml.status, 200);
     const daText = await daHtml.text();
     assert.match(daText, /Hverdagens Danmark, forbundet/);
+    assert.match(daText, /data-i18n="shareSub">Ingen tracking-pixels\.</);
+    assert.doesNotMatch(daText, /Danske og åbne netværk først/i);
     assert.match(daText, /Færdige danske flows/);
     assert.match(daText, /data-i18n="flowCatAll">Alle</);
     assert.match(daText, /Bolig &amp; energi|Bolig & energi/);
