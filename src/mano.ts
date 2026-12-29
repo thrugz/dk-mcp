@@ -19,6 +19,12 @@ import {
   normalizeLabyrinthMode,
   type LabyrinthMode,
 } from './mano-labyrinth.js';
+import {
+  applyRevocationToBanMap,
+  loadPinnedHubKeysFromEnv,
+  startManoRevocationStream,
+  type RevocationStreamHandle,
+} from './mano-revocation.js';
 
 export type ManoSeverity = 'info' | 'warning' | 'critical';
 export type ManoAction = 'logged' | 'trapped' | 'blocked' | 'killed';
@@ -361,6 +367,7 @@ export class ManoSpoke {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private hbTimer: ReturnType<typeof setInterval> | null = null;
+  private revStream: RevocationStreamHandle | null = null;
   private bans = new Map<string, number>();
   private switches: Record<string, { value: string | null; effective: string }> = {};
   private etag: string | null = null;
@@ -599,6 +606,17 @@ export class ManoSpoke {
 
   start(): void {
     void this.registerManifest().then(() => this.poll());
+    if (!this.revStream && this.fetchImpl === fetch) {
+      this.revStream = startManoRevocationStream({
+        hubUrl: this.hubUrl,
+        token: this.token,
+        pinnedKeys: loadPinnedHubKeysFromEnv(process.env),
+        fetchImpl: this.fetchImpl,
+        onRevocation: (event) => {
+          applyRevocationToBanMap(this.bans, event, Date.now(), MAX_BANS);
+        },
+      });
+    }
     if (!this.pollTimer) {
       this.pollTimer = setInterval(() => void this.poll(), this.pollIntervalMs);
       this.pollTimer.unref?.();
@@ -611,6 +629,8 @@ export class ManoSpoke {
   }
 
   async stop(): Promise<void> {
+    this.revStream?.stop();
+    this.revStream = null;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.hbTimer) clearInterval(this.hbTimer);
     if (this.flushTimer) clearTimeout(this.flushTimer);
